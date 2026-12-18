@@ -1,0 +1,21 @@
+services:
+  localstack:
+    # Pin a pre-authentication Community Edition release for local tests.
+    image: localstack/localstack:4.12.0
+    container_name: bun-harness-localstack
+    ports:
+      - "127.0.0.1:4566:4566"
+    environment:
+      SERVICES: sqs
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      DEBUG: ${DEBUG:-0}
+    volumes:
+      - "./localstack/init/ready.d:/etc/localstack/init/ready.d:ro"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "curl -fsS http://localhost:4566/_localstack/health >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s

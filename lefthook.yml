@@ -1,0 +1,14 @@
+# Local hooks. CI runs `bun run check` and is the real barrier (docs/quality.md).
+pre-commit:
+  parallel: true
+  commands:
+    format:
+      glob: "*.{ts,mjs,cjs,json,md,yml}"
+      run: bunx prettier --check {staged_files}
+    lint:
+      glob: "*.{ts,mjs}"
+      run: bunx eslint --no-warn-ignored {staged_files}
+pre-push:
+  commands:
+    check:
+      run: bun run check

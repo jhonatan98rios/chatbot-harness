@@ -1,0 +1,35 @@
+{
+  "name": "bun-harness",
+  "version": "0.1.0",
+  "devDependencies": {
+    "@eslint-community/eslint-plugin-eslint-comments": "^4.8.1",
+    "@eslint/js": "^10.0.1",
+    "@types/bun": "^1.4.5",
+    "dependency-cruiser": "^18.9.1",
+    "eslint": "^10.17.0",
+    "eslint-plugin-sonarjs": "^4.2.3",
+    "jscpd": "^5.4.4",
+    "knip": "^6.56.2",
+    "lefthook": "^2.3.3",
+    "prettier": "^3.10.3",
+    "typescript": "~5.9",
+    "typescript-eslint": "^8.76.0"
+  },
+  "private": true,
+  "scripts": {
+    "start": "bun run src/index.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "deps:check": "depcruise --config .dependency-cruiser.mjs src test",
+    "dead:check": "knip",
+    "dup:check": "jscpd --config .jscpd.json",
+    "secrets:check": "gitleaks detect --no-banner --redact",
+    "test:coverage": "bun test --coverage",
+    "check": "bun run format:check && bun run lint && bun run typecheck && bun run deps:check && bun run dead:check && bun run dup:check && bun run test:coverage",
+    "prepare": "lefthook install || true"
+  },
+  "type": "module"
+}

@@ -1,0 +1,3 @@
+[test]
+# Bun 1.3.14 only enforces a global numeric threshold (per-metric object is not enforced; verified).
+coverageThreshold = 0.9

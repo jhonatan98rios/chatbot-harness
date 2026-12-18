@@ -1,0 +1,10 @@
+{
+  "minLines": 10,
+  "minTokens": 60,
+  "threshold": 2,
+  "reporters": ["console"],
+  "ignore": ["**/*.test.ts", "node_modules", "dist", "coverage"],
+  "absolute": true,
+  "format": ["typescript"],
+  "pattern": "{src,test}/**/*.ts"
+}
