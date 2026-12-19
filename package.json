@@ -29,7 +29,8 @@
     "secrets:check": "gitleaks detect --no-banner --redact",
     "test:coverage": "bun test --coverage",
     "check": "bun run format:check && bun run lint && bun run typecheck && bun run deps:check && bun run dead:check && bun run dup:check && bun run test:coverage",
-    "prepare": "lefthook install || true"
+    "prepare": "lefthook install || true",
+    "seed:dev": "bun run src/seed-dev-tenant.ts"
   },
   "type": "module",
   "dependencies": {
