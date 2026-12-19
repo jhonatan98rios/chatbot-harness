@@ -1,0 +1,73 @@
+# Tenants in the Bun Harness
+
+Scope of tenant handling in this repository. Decisions D50, D51, and D55–D59 in `decisions.md` apply.
+
+## 1. Scope
+
+The harness handles inference only. It does not manage accounts, authentication, sessions, billing, or provisioning. Those belong to a separate Next.js admin system (Auth0 for identity, Stripe for payments), which is the only writer of tenant documents.
+
+The harness keeps:
+
+- Tenant data needed for inference.
+- Chat data (existing `chats` collection).
+- Billing status, read only.
+- Usage quota, enforced before each Haiku call.
+
+The harness does not keep: `users`, `tenant_memberships`, sessions, Stripe identifiers, fiscal data, or any tenant admin endpoint.
+
+## 2. Tenant Document
+
+Collection: `tenants`. Written by the admin system. Read by the harness.
+
+| Field                 | Type   | Notes                                                                                                      |
+| --------------------- | ------ | ---------------------------------------------------------------------------------------------------------- |
+| `_id` / `tenantId`    | string | Primary identifier. Scopes every other document.                                                           |
+| `slug`                | string | Unique. Immutable (D50). Used in the queue name.                                                           |
+| `status`              | enum   | `provisioning`, `active`, and others owned by the admin system. The harness processes only `active` (D59). |
+| `billingStatus`       | enum   | Written by the admin system from Stripe. The harness processes only `active` (D58).                        |
+| `systemPrompt`        | string | AI configuration.                                                                                          |
+| `systemPromptVersion` | number |                                                                                                            |
+| `queueUrl`            | string | SQS FIFO queue of the tenant (D51).                                                                        |
+| `queueArn`            | string |                                                                                                            |
+| `updatedAt`           | date   |                                                                                                            |
+
+Tenant configuration must not be duplicated across services.
+
+## 3. Usage Quota
+
+Collection: `usage` (one document per tenant and period). Written only by the harness.
+
+- Holds the limit (set by the admin system or config; source open, see D12), the consumed tokens, and the period.
+- Before a Haiku call: one conditional update that increments the counter only if it stays under the limit. If the update does not match, the message is blocked (D59).
+- After the response: record the actual tokens used.
+- If the Haiku call fails because of our side, the reserved tokens are returned (D62).
+- Compaction calls do not consume quota (D63).
+
+Period and limit values are open (D12) and set by the owner. The flow uses configurable values.
+
+## 4. Chats
+
+Unchanged from the architecture. Every chat document has `tenantId`. Every query includes `tenantId` (D55, `docs/architecture.md`).
+
+## 5. Queue and Runtime
+
+- The admin system creates the tenant's FIFO queue on LocalStack in development (D57). The name is derived from `slug`. Creation is idempotent.
+- Until the admin system exists, a seed tenant document points `queueUrl` at a queue already created by the LocalStack init script (e.g. `harness-client-a.fifo`). The harness does not create queues.
+- At startup the harness reads tenants with a `queueUrl` and runs one poller per queue. The Lambda publishes for every tenant, so the gateway (§6) decides per message.
+- Every message is processed in the context of its tenant. Redelivery rules are unchanged (D25, D30, D45, D46).
+
+## 6. Blocked Messages
+
+The Lambda publishes every message. The harness gateway runs first (D59):
+
+- Tenant not `active`: discard. Acknowledge, store nothing, no reply.
+- `billingStatus` not `active`, or quota exhausted: persist the message in MongoDB, no Haiku call, no reply, no compaction. Acknowledge. The next message from the chat with quota gets a reply to the whole thread, after compaction (D60). Forced cut-off for extreme backlogs is D61.
+- Infrastructure errors (queue, MongoDB, Haiku, WhatsApp) follow the existing retry rules and end in the DLQ (D29, D30). The DLQ is not used for gateway outcomes.
+
+## 7. Isolation
+
+Tenant rules from the architecture still apply: every tenant-owned document carries `tenantId`, every query includes it, and tenant identity comes from the queue the message arrived on, never from message content alone.
+
+## 8. Out of Scope for the Harness
+
+Login, sessions, Auth0, users, memberships and roles, account creation, provisioning workflow, Stripe integration and webhooks, fiscal data, invitations, admin UI. These live in the Next.js admin system.
