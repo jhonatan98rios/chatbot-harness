@@ -39,6 +39,19 @@ function compactionThresholdBytes(): number {
   return value;
 }
 
+/** Placeholder until the owner sets the real cap (D61). Override with COMPACTION_MAX_ENTRIES. */
+const PLACEHOLDER_COMPACTION_MAX_ENTRIES = 500;
+
+function compactionMaxEntries(): number {
+  const raw = Bun.env.COMPACTION_MAX_ENTRIES;
+  if (raw === undefined || raw === "") return PLACEHOLDER_COMPACTION_MAX_ENTRIES;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new Error("COMPACTION_MAX_ENTRIES must be a positive integer");
+  }
+  return value;
+}
+
 function quotaLimit(): number {
   const raw = Bun.env.QUOTA_TOKENS_PER_PERIOD;
   if (raw === undefined || raw === "") return PLACEHOLDER_QUOTA_TOKENS;
@@ -88,6 +101,12 @@ const harness = createHarness({
     { model: Bun.env.ANTHROPIC_MODEL ?? "claude-haiku-5-5", maxTokens: SUMMARY_MAX_TOKENS },
   ),
   compactionThresholdBytes: compactionThresholdBytes(),
+  forcedCut: {
+    maxEntries: compactionMaxEntries(),
+    onCut: (tenantId, chatId, dropped) => {
+      void log.write({ event: "forced-cut", tenantId, chatId, dropped });
+    },
+  },
 });
 
 const queueClient = new AwsSqsQueueClient(

@@ -17,6 +17,14 @@ export interface Compactor {
   ): Promise<readonly ChatEntry[]>;
 }
 
+/** Defense for extreme backlogs (D61). Older entries beyond `maxEntries` are dropped, oldest first. */
+export interface ForcedCut {
+  maxEntries: number;
+  onCut(tenantId: string, chatId: string, dropped: number): void;
+}
+
+const NO_CUT: ForcedCut = { maxEntries: Number.POSITIVE_INFINITY, onCut: () => undefined };
+
 /**
  * Compaction (architecture §8, D14, D26, D35, D60).
  *
@@ -33,6 +41,7 @@ export class ChatCompactor implements Compactor {
     private readonly repository: Pick<ChatHistoryRepository, "replaceChat">,
     private readonly summarizer: Summarizer,
     private readonly thresholdBytes: number,
+    private readonly forcedCut: ForcedCut = NO_CUT,
   ) {}
 
   async compact(
@@ -52,11 +61,16 @@ export class ChatCompactor implements Compactor {
     if (older.length === 0 || !needsCompaction(entries, older, this.thresholdBytes)) {
       return entries;
     }
-    const compacted = await this.summarize(older, current, entries);
+    const kept = older.slice(-this.forcedCut.maxEntries);
+    const dropped = older.length - kept.length;
+    const compacted = await this.summarize(kept, current, entries);
     if (compacted === undefined) {
       return entries;
     }
     await this.repository.replaceChat(tenantId, chatId, compacted);
+    if (dropped > 0) {
+      this.forcedCut.onCut(tenantId, chatId, dropped);
+    }
     return compacted;
   }
 

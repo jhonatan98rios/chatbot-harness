@@ -76,3 +76,19 @@ describe("ChatCompactor", () => {
     expect(summarizer.calls).toHaveLength(0);
   });
 });
+
+describe("ChatCompactor forced cut", () => {
+  it("drops the oldest entries above the forced cut and reports the count (D61)", async () => {
+    const repository = new InMemoryChatHistoryRepository();
+    const summarizer = new FakeSummarizer();
+    const cuts: [string, string, number][] = [];
+    const compactor = new ChatCompactor(repository, summarizer, 0, {
+      maxEntries: 1,
+      onCut: (tenantId, chatId, dropped) => cuts.push([tenantId, chatId, dropped]),
+    });
+    const result = await compactor.compact("t1", "c1", backlogChat, "m3");
+    expect(summarizer.calls[0]).toEqual([{ role: "human", text: "text m2" }]);
+    expect(result.map((entry) => entry.role)).toEqual(["summary", "human"]);
+    expect(cuts).toEqual([["t1", "c1", 2]]);
+  });
+});

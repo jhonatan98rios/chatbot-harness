@@ -8,7 +8,7 @@ import {
   type ReplySender,
 } from "./services/chat-message-service.ts";
 import { type InboundService, TenantGatedService } from "./services/tenant-gated-service.ts";
-import { ChatCompactor, type Summarizer } from "./services/chat-compactor.ts";
+import { ChatCompactor, type ForcedCut, type Summarizer } from "./services/chat-compactor.ts";
 
 export const HARNESS_NAME = "bun-harness";
 
@@ -23,6 +23,8 @@ export interface HarnessPorts {
   readonly summarizer: Summarizer;
   /** Chat size in bytes above which compaction runs (D35). Configuration; the owner sets it. */
   readonly compactionThresholdBytes: number;
+  /** Hard cap on backlog entries kept by compaction (D61). Optional. */
+  readonly forcedCut?: ForcedCut;
   readonly inference: Inference;
   readonly sender: ReplySender;
   /** Epoch milliseconds. Injected so tests do not depend on the real clock. */
@@ -43,6 +45,7 @@ export function createHarness(ports: HarnessPorts): Harness {
     ports.repository,
     ports.summarizer,
     ports.compactionThresholdBytes,
+    ports.forcedCut,
   );
   const service = new TenantGatedService(
     ports.tenants,
