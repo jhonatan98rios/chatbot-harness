@@ -4,7 +4,7 @@ Chat harness of the WhatsApp chatbot, in Bun + TypeScript. It receives inbound m
 
 Decisions: [docs/decisions.md](docs/decisions.md). Architecture: [docs/architecture.md](docs/architecture.md). Quality gate: [docs/quality.md](docs/quality.md).
 
-**Status:** first end-to-end path works: SQS → service → Haiku → fake WhatsApp (log file). Storage is an in-memory repository (not MongoDB yet), and the WhatsApp connector is a fake that writes to `logs/whatsapp-outbox.log`. Compaction, metrics, and the real WhatsApp API are not built. See [Status](#status).
+**Status:** first end-to-end path works: SQS → service → Haiku → fake WhatsApp (log file). Storage is MongoDB (`MongoChatHistoryRepository`, needs `MONGO_URI`); the in-memory repository is for tests only. The WhatsApp connector is a fake that writes to `logs/whatsapp-outbox.log`. Compaction, metrics, and the real WhatsApp API are not built. See [Status](#status).
 
 ## Architecture
 
@@ -51,12 +51,12 @@ Dependencies point inward. `dependency-cruiser` enforces the rules (see [docs/qu
 
 ### Ports and adapters
 
-| Port                    | Adapter today                                          | Planned                       |
-| ----------------------- | ------------------------------------------------------ | ----------------------------- |
-| `ChatHistoryRepository` | `InMemoryChatHistoryRepository` (mocked system prompt) | MongoDB (D13)                 |
-| `Inference`             | `AnthropicInference` (Messages API, Haiku)             | —                             |
-| `ReplySender`           | `FakeWhatsappSender` (writes to the log file)          | WhatsApp Cloud API (D16, D49) |
-| `QueueClient`           | `AwsSqsQueueClient` (AWS SDK, LocalStack or AWS)       | —                             |
+| Port                    | Adapter today                                             | Planned                       |
+| ----------------------- | --------------------------------------------------------- | ----------------------------- |
+| `ChatHistoryRepository` | `MongoChatHistoryRepository` (system prompt still mocked) | MongoDB (D13)                 |
+| `Inference`             | `AnthropicInference` (Messages API, Haiku)                | —                             |
+| `ReplySender`           | `FakeWhatsappSender` (writes to the log file)             | WhatsApp Cloud API (D16, D49) |
+| `QueueClient`           | `AwsSqsQueueClient` (AWS SDK, LocalStack or AWS)          | —                             |
 
 ### State
 

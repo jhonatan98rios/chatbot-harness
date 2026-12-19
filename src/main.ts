@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { SQSClient } from "@aws-sdk/client-sqs";
+import { MongoClient } from "mongodb";
 import { AnthropicInference } from "./infra/anthropic-inference.ts";
 import { AwsSqsQueueClient } from "./infra/aws-sqs-queue-client.ts";
 import { createFileLogSink } from "./infra/file-log.ts";
@@ -7,7 +8,7 @@ import { parseQueueUrls } from "./infra/queue-urls.ts";
 import { FakeWhatsappSender } from "./infra/fake-whatsapp-sender.ts";
 import { SqsPoller } from "./infra/sqs-poller.ts";
 import { createHarness } from "./index.ts";
-import { InMemoryChatHistoryRepository } from "./repositories/in-memory-chat-history-repository.ts";
+import { MongoChatHistoryRepository } from "./repositories/mongo-chat-history-repository.ts";
 import { LoggingMessageHandler } from "./infra/logging-message-handler.ts";
 
 const MAX_OUTPUT_TOKENS = 1024;
@@ -26,7 +27,10 @@ if (queueUrls.length === 0) {
 }
 const log = createFileLogSink(Bun.env.WHATSAPP_LOG_FILE ?? "logs/whatsapp-outbox.log");
 
-const repository = new InMemoryChatHistoryRepository();
+const mongo = new MongoClient(requireEnv("MONGO_URI"));
+await mongo.connect();
+const repository = new MongoChatHistoryRepository(mongo.db().collection("chats"));
+await repository.ensureIndexes();
 const harness = createHarness({
   repository,
   inference: new AnthropicInference(
@@ -56,3 +60,4 @@ process.on("SIGINT", () => {
 
 await log.write({ event: "startup", queues: queueUrls });
 await Promise.all(queueUrls.map((url) => poller.run(url, () => running)));
+await mongo.close();

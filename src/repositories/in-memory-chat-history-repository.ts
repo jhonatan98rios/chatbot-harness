@@ -58,7 +58,7 @@ Wine tasting Thursday 18:00 to 20:00, 3 wines from Serra Gaúcha with charcuteri
 Policies: the shop does not sell wine by the bottle to take away. Allergen info: ask staff; nuts used in brownie and some cakes. Refunds: only if the order is wrong.`;
 
 /** Time zone of the mocked business (Bento Gonçalves, RS). */
-const MOCK_TIME_ZONE = "America/Sao_Paulo";
+export const MOCK_TIME_ZONE = "America/Sao_Paulo";
 
 /**
  * System prompt mocked for every tenant until the tenant store exists.
