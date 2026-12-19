@@ -4,7 +4,7 @@ Chat harness of the WhatsApp chatbot, in Bun + TypeScript. It receives inbound m
 
 Decisions: [docs/decisions.md](docs/decisions.md). Architecture: [docs/architecture.md](docs/architecture.md). Quality gate: [docs/quality.md](docs/quality.md).
 
-**Status:** work in progress. The message handling service, deduplication logic, and controller are written and tested against an in-memory test double. The SQS poller, MongoDB adapter, Haiku and WhatsApp adapters, compaction, and metrics are not built. See [Status](#status).
+**Status:** first end-to-end path works: SQS → service → Haiku → fake WhatsApp (log file). Storage is an in-memory repository (not MongoDB yet), and the WhatsApp connector is a fake that writes to `logs/whatsapp-outbox.log`. Compaction, metrics, and the real WhatsApp API are not built. See [Status](#status).
 
 ## Architecture
 
@@ -24,16 +24,14 @@ WhatsApp → Lambda → SQS FIFO (one queue per tenant, group = chat) → Bun Ha
 
 Full steps in [docs/architecture.md](docs/architecture.md), section 2. In short:
 
-1. The SQS poller receives a message. _Not built yet._
+1. The SQS poller (`src/infra/sqs-poller.ts`) receives a message.
 2. The controller validates the body with zod. Invalid input goes to a dead-letter queue (D29).
 3. The service reads the chat document from MongoDB.
 4. If a reply already exists for this inbound `messageId`, its delivery state decides: `sent`, `unconfirmed`, and `rejected` are acknowledged; `sending` becomes `unconfirmed` and is not sent again; `pending` is sent from the stored text, without calling Haiku (D45, D46).
-5. Otherwise the human entry is appended if absent (atomic, D42), Haiku is called with the sorted thread (D31), and the reply is stored as `pending` (keyed by `replyTo = messageId`).
-6. The state moves to `sending`, the WhatsApp request is made, and the response sets `sent`, `pending` (429), `rejected`, or `unconfirmed` (D49). Only then the SQS message is acknowledged.
+5. Otherwise the human entry is appended if absent, Haiku is called with the system prompt and the sorted thread (D31), and the reply is stored as `pending` (keyed by `replyTo = messageId`).
+6. The state moves to `sending`, the reply is sent, the state becomes `sent`, and only then the SQS message is acknowledged.
 
-Each message gets its own reply. There is no debounce and no batching (D40).
-
-**Note:** the current `ChatMessageService` implements an earlier flow (no stored replies, no delivery states). It must be rewritten to the steps above. It is not connected to anything yet.
+Simplifications in this first version: the WhatsApp send is a fake (no HTTP status mapping of D49; a failed send leaves `sending` and is marked `unconfirmed` on redelivery), and a message that fails validation is removed instead of moved to a dead-letter queue (D29). Each message gets its own reply. There is no debounce and no batching (D40).
 
 ### Layers
 
@@ -53,11 +51,12 @@ Dependencies point inward. `dependency-cruiser` enforces the rules (see [docs/qu
 
 ### Ports and adapters
 
-| Port                    | Adapter today                                              | Planned                              |
-| ----------------------- | ---------------------------------------------------------- | ------------------------------------ |
-| `ChatHistoryRepository` | none in `src/` (tests use `InMemoryChatHistoryRepository`) | MongoDB (D13)                        |
-| `ThreadDispatcher`      | none (tests use `RecordingThreadDispatcher`)               | Anthropic Haiku call + WhatsApp send |
-| SQS poller              | none                                                       | AWS SDK SQS receive/delete loop      |
+| Port                    | Adapter today                                          | Planned                       |
+| ----------------------- | ------------------------------------------------------ | ----------------------------- |
+| `ChatHistoryRepository` | `InMemoryChatHistoryRepository` (mocked system prompt) | MongoDB (D13)                 |
+| `Inference`             | `AnthropicInference` (Messages API, Haiku)             | —                             |
+| `ReplySender`           | `FakeWhatsappSender` (writes to the log file)          | WhatsApp Cloud API (D16, D49) |
+| `QueueClient`           | `AwsSqsQueueClient` (AWS SDK, LocalStack or AWS)       | —                             |
 
 ### State
 
@@ -121,7 +120,7 @@ The setup creates three FIFO queues, one per tenant: `harness-client-a.fifo`, `h
 
 ```bash
 bun install          # also installs the lefthook hooks (prepare)
-bun run start        # runs src/index.ts; currently only exports createHarness, starts nothing
+bun run start        # runs src/main.ts: polls the SQS queues and answers messages (needs ANTHROPIC_API_KEY)
 bun run check        # full gate: format, lint, typecheck, deps, dead code, duplication, tests + coverage
 ```
 
@@ -136,19 +135,19 @@ Individual scripts: `lint`, `format:check`, `typecheck`, `deps:check`, `dead:che
 - Local infrastructure: LocalStack with three SQS FIFO queues (`docker-compose.yml`, `localstack/init`).
 - Quality gate: `bun run check` passes (format, lint, typecheck, layer rules, dead code, duplication, 19 tests, 100% coverage on `src/`).
 - Edge validation of inbound messages (`src/dtos/inbound-message.dto.ts`): tenant, chat, message id, timestamp (epoch seconds), text up to 4096 characters, not blank. Invalid input is rejected.
-- Early `ChatMessageService.handle` (pre-D45/D46 flow): deduplicates, dispatches sorted by timestamp, acknowledges after dispatch. Kept as the base to rewrite; see the note above.
-- `ChatHistoryRepository` and `ThreadDispatcher` ports.
+- `ChatMessageService` with stored replies and delivery states (D45, D46), tested with fakes.
+- `ChatHistoryRepository`, `Inference`, `ReplySender`, and `QueueClient` ports, with the adapters listed above.
+- SQS poller, Anthropic adapter, fake WhatsApp connector writing to a log file (dependency injection in `src/main.ts`).
 - `SqsMessageController`: decodes and validates a message body and hands it to the service.
 - Composition root `createHarness(ports)`.
 
 ### Not built yet
 
-- SQS poller (AWS SDK receive/delete loop, visibility handling, per-chat concurrency through FIFO groups).
-- MongoDB repository adapter (D13), with atomic `appendIfAbsent` (D42).
-- Inference: Haiku client and the `ThreadDispatcher` implementation (system prompt, Business Context read per message, thread, token budget).
-- WhatsApp Cloud API send and its error handling (D16).
+- MongoDB repository adapter (D13), with atomic `appendIfAbsent` (D42). Tenant system prompt and Business Context read from storage (today: a constant mock).
+- Token budget and thread trimming for inference.
+- WhatsApp Cloud API send and its error handling (D16, D49).
 - Concurrency limit for inference (`MAX_CONCURRENT_INFERENCES`).
-- Storing the bot's replies and delivery states (D45, D46). Rewrite of `ChatMessageService` to the flow in architecture section 2.
+- Dead-letter queue for invalid messages (D29).
 - Visibility timeout and client timeouts (D48). Redrive policy and dead-letter queues (D29, D30).
 - Compaction module (D14, D26, D35), including the size check.
 - Redelivery cap and dead-letter queue (D30); handling of rejected messages (D29).

@@ -127,8 +127,7 @@ test/
 ```
 
 - Dependencies point inward. `dependency-cruiser` enforces it (`docs/quality.md`).
-- The current `ChatMessageService` implements the pre-D45/D46 flow (no stored replies, no delivery states). It must be rewritten to section 2 before any adapter is connected.
-- The SQS poller, the Haiku and WhatsApp adapters, and the MongoDB adapter are not written yet.
+- `ChatMessageService` follows section 2 (stored replies, delivery states). The SQS poller, the Anthropic adapter, and the fake WhatsApp connector exist; the MongoDB adapter does not, and the WhatsApp Cloud API adapter is not written yet.
 
 ## 12. Configuration
 
