@@ -4,12 +4,14 @@ import { MongoClient } from "mongodb";
 import { AnthropicInference } from "./infra/anthropic-inference.ts";
 import { AwsSqsQueueClient } from "./infra/aws-sqs-queue-client.ts";
 import { createFileLogSink } from "./infra/file-log.ts";
-import { parseQueueUrls } from "./infra/queue-urls.ts";
 import { FakeWhatsappSender } from "./infra/fake-whatsapp-sender.ts";
 import { SqsPoller } from "./infra/sqs-poller.ts";
 import { createHarness } from "./index.ts";
 import { MongoChatHistoryRepository } from "./repositories/mongo-chat-history-repository.ts";
 import { LoggingMessageHandler } from "./infra/logging-message-handler.ts";
+import { TenantBoundHandler } from "./infra/tenant-bound-handler.ts";
+import { MongoTenantRepository } from "./repositories/mongo-tenant-repository.ts";
+import { parseTenant } from "./dtos/tenant.dto.ts";
 
 const MAX_OUTPUT_TOKENS = 1024;
 
@@ -21,16 +23,22 @@ function requireEnv(name: string): string {
   return value;
 }
 
-const queueUrls = parseQueueUrls(Bun.env.SQS_QUEUE_URLS ?? "");
-if (queueUrls.length === 0) {
-  throw new Error("SQS_QUEUE_URLS lists no queue");
-}
 const log = createFileLogSink(Bun.env.WHATSAPP_LOG_FILE ?? "logs/whatsapp-outbox.log");
 
 const mongo = new MongoClient(requireEnv("MONGO_URI"));
 await mongo.connect();
 const repository = new MongoChatHistoryRepository(mongo.db().collection("chats"));
 await repository.ensureIndexes();
+const tenants = await new MongoTenantRepository(
+  mongo.db().collection("tenants"),
+  parseTenant,
+).listActiveWithQueue();
+const queues = tenants.flatMap((tenant) =>
+  tenant.queueUrl === undefined ? [] : [{ tenantId: tenant.tenantId, queueUrl: tenant.queueUrl }],
+);
+if (queues.length === 0) {
+  throw new Error("no active tenant with a queue in the tenants collection");
+}
 const harness = createHarness({
   repository,
   inference: new AnthropicInference(
@@ -40,24 +48,32 @@ const harness = createHarness({
   sender: new FakeWhatsappSender(log),
 });
 
-const poller = new SqsPoller({
-  client: new AwsSqsQueueClient(
-    new SQSClient({ endpoint: Bun.env.SQS_ENDPOINT, region: Bun.env.AWS_REGION ?? "us-east-1" }),
-  ),
-  controller: new LoggingMessageHandler(harness.controller, repository, log),
-  onError: (error, queueUrl) =>
-    log.write({
-      event: "error",
-      queueUrl,
-      message: error instanceof Error ? error.message : String(error),
-    }),
-});
+const queueClient = new AwsSqsQueueClient(
+  new SQSClient({ endpoint: Bun.env.SQS_ENDPOINT, region: Bun.env.AWS_REGION ?? "us-east-1" }),
+);
+const onError = (error: unknown, queueUrl: string): Promise<void> =>
+  log.write({
+    event: "error",
+    queueUrl,
+    message: error instanceof Error ? error.message : String(error),
+  });
 
 let running = true;
 process.on("SIGINT", () => {
   running = false;
 });
 
-await log.write({ event: "startup", queues: queueUrls });
-await Promise.all(queueUrls.map((url) => poller.run(url, () => running)));
+await log.write({ event: "startup", queues });
+await Promise.all(
+  queues.map(({ tenantId, queueUrl }) =>
+    new SqsPoller({
+      client: queueClient,
+      controller: new TenantBoundHandler(
+        tenantId,
+        new LoggingMessageHandler(harness.controller, repository, log),
+      ),
+      onError,
+    }).run(queueUrl, () => running),
+  ),
+);
 await mongo.close();
