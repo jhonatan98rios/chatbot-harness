@@ -44,8 +44,11 @@ export type Acknowledge = () => Promise<void>;
  * - `already-answered`: a previous delivery was final; the SQS message was acknowledged.
  * - `unconfirmed`: a previous send had an unknown outcome; it is marked and not sent again.
  * - `in-progress`: another copy is being stored right now. Not acknowledged here.
+ * - `discarded`: tenant not active. Acknowledged, nothing stored (gateway, D59).
+ * - `stored`: billing not active. Human message stored, no reply, acknowledged (gateway, D59).
  */
-export type HandleOutcome = "answered" | "already-answered" | "unconfirmed" | "in-progress";
+export type HandleOutcome =
+  "answered" | "already-answered" | "unconfirmed" | "in-progress" | "discarded" | "stored";
 
 /**
  * Answers one inbound message through the repository, the inference port and the sender port.

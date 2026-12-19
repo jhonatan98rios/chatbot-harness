@@ -29,10 +29,8 @@ const mongo = new MongoClient(requireEnv("MONGO_URI"));
 await mongo.connect();
 const repository = new MongoChatHistoryRepository(mongo.db().collection("chats"));
 await repository.ensureIndexes();
-const tenants = await new MongoTenantRepository(
-  mongo.db().collection("tenants"),
-  parseTenant,
-).listActiveWithQueue();
+const tenantRepository = new MongoTenantRepository(mongo.db().collection("tenants"), parseTenant);
+const tenants = await tenantRepository.listActiveWithQueue();
 const queues = tenants.flatMap((tenant) =>
   tenant.queueUrl === undefined ? [] : [{ tenantId: tenant.tenantId, queueUrl: tenant.queueUrl }],
 );
@@ -41,6 +39,7 @@ if (queues.length === 0) {
 }
 const harness = createHarness({
   repository,
+  tenants: tenantRepository,
   inference: new AnthropicInference(
     new Anthropic({ apiKey: requireEnv("ANTHROPIC_API_KEY") }).messages,
     { model: Bun.env.ANTHROPIC_MODEL ?? "claude-haiku-5-5", maxTokens: MAX_OUTPUT_TOKENS },

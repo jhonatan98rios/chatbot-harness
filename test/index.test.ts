@@ -2,7 +2,20 @@ import { describe, expect, it } from "bun:test";
 import { createHarness, HARNESS_NAME } from "../src/index.ts";
 import { InMemoryChatHistoryRepository } from "../src/repositories/in-memory-chat-history-repository.ts";
 import { FakeInference } from "./support/fake-inference.ts";
+import { InMemoryTenantRepository } from "./support/in-memory-tenant-repository.ts";
+import type { Tenant } from "../src/domain/tenant.ts";
 import { RecordingReplySender } from "./support/recording-reply-sender.ts";
+
+const activeTenant: Tenant = {
+  tenantId: "tenant-a",
+  slug: "client-a",
+  status: "active",
+  billingStatus: "active",
+  systemPrompt: "prompt",
+  systemPromptVersion: 1,
+  queueUrl: "https://q/a",
+  updatedAt: 1,
+};
 
 describe("entrypoint", () => {
   it("exports the harness name", () => {
@@ -15,7 +28,14 @@ describe("createHarness", () => {
     const repository = new InMemoryChatHistoryRepository();
     const inference = new FakeInference("answer");
     const sender = new RecordingReplySender();
-    const { controller } = createHarness({ repository, inference, sender, now: () => 5 });
+    const tenants = new InMemoryTenantRepository([activeTenant]);
+    const { controller } = createHarness({
+      repository,
+      tenants,
+      inference,
+      sender,
+      now: () => 5,
+    });
     const body = JSON.stringify({
       tenantId: "tenant-a",
       chatId: "chat-1",
@@ -37,6 +57,7 @@ describe("createHarness", () => {
   it("uses the real clock when none is injected", () => {
     const { service } = createHarness({
       repository: new InMemoryChatHistoryRepository(),
+      tenants: new InMemoryTenantRepository(),
       inference: new FakeInference(),
       sender: new RecordingReplySender(),
     });

@@ -1,9 +1,6 @@
 import { parseInboundMessage } from "../dtos/inbound-message.dto.ts";
-import type {
-  Acknowledge,
-  ChatMessageService,
-  HandleOutcome,
-} from "../services/chat-message-service.ts";
+import type { Acknowledge, HandleOutcome } from "../services/chat-message-service.ts";
+import type { InboundService } from "../services/tenant-gated-service.ts";
 
 export type ProcessOutcome =
   | { readonly status: HandleOutcome }
@@ -17,7 +14,7 @@ export type ProcessOutcome =
  * (repository or dispatch failures) propagate, so the poller does not delete the message.
  */
 export class SqsMessageController {
-  constructor(private readonly service: ChatMessageService) {}
+  constructor(private readonly service: InboundService) {}
 
   async handle(body: string, acknowledge: Acknowledge): Promise<ProcessOutcome> {
     let payload: unknown;
