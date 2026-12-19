@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   AnthropicInference,
+  AnthropicSummarizer,
   toTurns,
   type MessagesApi,
 } from "../../src/infra/anthropic-inference.ts";
@@ -113,5 +114,25 @@ describe("toTurns", () => {
       { role: "user", content: "a\n\nb" },
       { role: "assistant", content: "c" },
     ]);
+  });
+});
+
+describe("AnthropicSummarizer", () => {
+  it("sends the thread with the summary prompt and returns trimmed text", async () => {
+    const api = new FakeMessagesApi([{ type: "text", text: " Resumo. " }]);
+    const summarizer = new AnthropicSummarizer(api, { model: "m", maxTokens: 256 });
+
+    expect(await summarizer.summarize([{ role: "human", text: "oi" }])).toBe("Resumo.");
+    expect(api.calls).toHaveLength(1);
+    expect(JSON.stringify(api.calls)).toContain("Summarize");
+  });
+
+  it("rejects when the model returns no text", async () => {
+    const summarizer = new AnthropicSummarizer(new FakeMessagesApi([]), {
+      model: "m",
+      maxTokens: 1,
+    });
+    const error = await failureOf(summarizer.summarize([{ role: "human", text: "oi" }]));
+    expect(error instanceof Error ? error.message : "").toBe("Anthropic returned no summary text");
   });
 });

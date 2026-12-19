@@ -8,6 +8,7 @@ import {
   type ReplySender,
 } from "./services/chat-message-service.ts";
 import { type InboundService, TenantGatedService } from "./services/tenant-gated-service.ts";
+import { ChatCompactor, type Summarizer } from "./services/chat-compactor.ts";
 
 export const HARNESS_NAME = "bun-harness";
 
@@ -18,6 +19,10 @@ export interface HarnessPorts {
   readonly usage: UsageRepository;
   /** Token quota per tenant and period. Values come from configuration (D12). */
   readonly quota: { readonly limitTokens: number; readonly reserveOutputTokens: number };
+  /** Model used to summarize chats during compaction. Not charged to quota (D63). */
+  readonly summarizer: Summarizer;
+  /** Chat size in bytes above which compaction runs (D35). Configuration; the owner sets it. */
+  readonly compactionThresholdBytes: number;
   readonly inference: Inference;
   readonly sender: ReplySender;
   /** Epoch milliseconds. Injected so tests do not depend on the real clock. */
@@ -34,6 +39,11 @@ export interface Harness {
  * Does not start anything: the entrypoint (`src/main.ts`) starts the SQS pollers.
  */
 export function createHarness(ports: HarnessPorts): Harness {
+  const compactor = new ChatCompactor(
+    ports.repository,
+    ports.summarizer,
+    ports.compactionThresholdBytes,
+  );
   const service = new TenantGatedService(
     ports.tenants,
     ports.repository,
@@ -47,6 +57,7 @@ export function createHarness(ports: HarnessPorts): Harness {
         limitTokens: ports.quota.limitTokens,
         reserveOutputTokens: ports.quota.reserveOutputTokens,
       },
+      compactor,
     }),
   );
   return { service, controller: new SqsMessageController(service) };

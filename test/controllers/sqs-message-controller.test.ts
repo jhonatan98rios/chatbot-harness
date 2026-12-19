@@ -5,6 +5,7 @@ import { ChatMessageService } from "../../src/services/chat-message-service.ts";
 import { FakeInference } from "../support/fake-inference.ts";
 import { RecordingReplySender } from "../support/recording-reply-sender.ts";
 import { quotaPolicy } from "../support/quota-policy.ts";
+import { noCompaction } from "../support/no-compaction.ts";
 
 const validBody = JSON.stringify({
   tenantId: "tenant-a",
@@ -27,6 +28,7 @@ function setup(): {
     sender: new RecordingReplySender(),
     now: () => 0,
     quota: quotaPolicy(),
+    compactor: noCompaction,
   });
   return { repository, inference, controller: new SqsMessageController(service) };
 }

@@ -4,6 +4,7 @@ import { InMemoryChatHistoryRepository } from "../src/repositories/in-memory-cha
 import { FakeInference } from "./support/fake-inference.ts";
 import { InMemoryTenantRepository } from "./support/in-memory-tenant-repository.ts";
 import { InMemoryUsageRepository } from "./support/in-memory-usage-repository.ts";
+import { FakeSummarizer } from "./support/fake-summarizer.ts";
 import type { Tenant } from "../src/domain/tenant.ts";
 import { RecordingReplySender } from "./support/recording-reply-sender.ts";
 
@@ -37,6 +38,8 @@ describe("createHarness", () => {
       tenants,
       usage: new InMemoryUsageRepository(),
       quota: QUOTA,
+      summarizer: new FakeSummarizer(),
+      compactionThresholdBytes: 1_000_000,
       inference,
       sender,
       now: () => 5,
@@ -65,6 +68,8 @@ describe("createHarness", () => {
       tenants: new InMemoryTenantRepository(),
       usage: new InMemoryUsageRepository(),
       quota: QUOTA,
+      summarizer: new FakeSummarizer(),
+      compactionThresholdBytes: 1_000_000,
       inference: new FakeInference(),
       sender: new RecordingReplySender(),
     });

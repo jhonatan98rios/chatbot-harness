@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { SQSClient } from "@aws-sdk/client-sqs";
 import { MongoClient } from "mongodb";
-import { AnthropicInference } from "./infra/anthropic-inference.ts";
+import { AnthropicInference, AnthropicSummarizer } from "./infra/anthropic-inference.ts";
 import { AwsSqsQueueClient } from "./infra/aws-sqs-queue-client.ts";
 import { createFileLogSink } from "./infra/file-log.ts";
 import { FakeWhatsappSender } from "./infra/fake-whatsapp-sender.ts";
@@ -15,12 +15,29 @@ import { MongoUsageRepository } from "./repositories/mongo-usage-repository.ts";
 import { parseTenant } from "./dtos/tenant.dto.ts";
 
 const MAX_OUTPUT_TOKENS = 1024;
+const SUMMARY_MAX_TOKENS = 1024;
 
 /**
  * Token quota per tenant and period. The default is a placeholder until the owner sets the real
  * value (D12). Set QUOTA_TOKENS_PER_PERIOD to override it.
  */
 const PLACEHOLDER_QUOTA_TOKENS = 1_000_000;
+
+/**
+ * Chat size above which compaction runs (D35). Placeholder until the owner sets it.
+ * Set COMPACTION_THRESHOLD_BYTES to override it.
+ */
+const PLACEHOLDER_COMPACTION_THRESHOLD_BYTES = 200_000;
+
+function compactionThresholdBytes(): number {
+  const raw = Bun.env.COMPACTION_THRESHOLD_BYTES;
+  if (raw === undefined || raw === "") return PLACEHOLDER_COMPACTION_THRESHOLD_BYTES;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new Error("COMPACTION_THRESHOLD_BYTES must be a positive integer");
+  }
+  return value;
+}
 
 function quotaLimit(): number {
   const raw = Bun.env.QUOTA_TOKENS_PER_PERIOD;
@@ -66,6 +83,11 @@ const harness = createHarness({
     { model: Bun.env.ANTHROPIC_MODEL ?? "claude-haiku-5-5", maxTokens: MAX_OUTPUT_TOKENS },
   ),
   sender: new FakeWhatsappSender(log),
+  summarizer: new AnthropicSummarizer(
+    new Anthropic({ apiKey: requireEnv("ANTHROPIC_API_KEY") }).messages,
+    { model: Bun.env.ANTHROPIC_MODEL ?? "claude-haiku-5-5", maxTokens: SUMMARY_MAX_TOKENS },
+  ),
+  compactionThresholdBytes: compactionThresholdBytes(),
 });
 
 const queueClient = new AwsSqsQueueClient(

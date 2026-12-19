@@ -77,3 +77,12 @@ describeMongo("keeps tenants and chats apart, and returns the mock system prompt
   expect(await repository.findChat("tenant-a", "other")).toEqual([]);
   expect(await repository.findTimeZone()).toBe("America/Sao_Paulo");
 });
+
+describeMongo("replaces a whole chat, and creates it when absent", async () => {
+  const summary = { role: "summary" as const, text: "resumo", receivedAt: 1 };
+  await repository.replaceChat("t-replace", "c", [human, reply]);
+  await repository.replaceChat("t-replace", "c", [summary]);
+  expect(await repository.findChat("t-replace", "c")).toEqual([summary]);
+  await repository.replaceChat("t-replace", "new", [summary]);
+  expect(await repository.findChat("t-replace", "new")).toEqual([summary]);
+});

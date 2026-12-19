@@ -7,6 +7,7 @@ import { failureOf } from "../support/failure-of.ts";
 import { FakeInference } from "../support/fake-inference.ts";
 import { InMemoryUsageRepository } from "../support/in-memory-usage-repository.ts";
 import { RecordingReplySender } from "../support/recording-reply-sender.ts";
+import { noCompaction } from "../support/no-compaction.ts";
 
 const NOW = 1_700_000_005_000;
 const PERIOD = periodFor(NOW);
@@ -26,7 +27,14 @@ function service(limitTokens: number, inference: FakeInference, usage: InMemoryU
   return {
     repository,
     sender,
-    service: new ChatMessageService({ repository, inference, sender, now: () => NOW, quota }),
+    service: new ChatMessageService({
+      repository,
+      inference,
+      sender,
+      now: () => NOW,
+      quota,
+      compactor: noCompaction,
+    }),
   };
 }
 

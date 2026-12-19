@@ -10,6 +10,7 @@ import { FakeInference } from "../support/fake-inference.ts";
 import { InMemoryTenantRepository } from "../support/in-memory-tenant-repository.ts";
 import { RecordingReplySender } from "../support/recording-reply-sender.ts";
 import { quotaPolicy } from "../support/quota-policy.ts";
+import { noCompaction } from "../support/no-compaction.ts";
 
 const tenant: Tenant = {
   tenantId: "tenant-a",
@@ -54,6 +55,7 @@ function setup(tenants: readonly Tenant[]) {
     sender,
     now: () => 5,
     quota: quotaPolicy(),
+    compactor: noCompaction,
   });
   const service = new TenantGatedService(new InMemoryTenantRepository(tenants), repository, inner);
   return { repository, inference, sender, service };
@@ -118,6 +120,7 @@ function gatedWithAppend(
     sender: new RecordingReplySender(),
     now: () => 5,
     quota: quotaPolicy(),
+    compactor: noCompaction,
   });
   return new TenantGatedService(
     new InMemoryTenantRepository([{ ...tenant, billingStatus: "past_due" }]),

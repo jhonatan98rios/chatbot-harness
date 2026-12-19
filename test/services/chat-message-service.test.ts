@@ -6,6 +6,7 @@ import { failureOf } from "../support/failure-of.ts";
 import { FakeInference } from "../support/fake-inference.ts";
 import { RecordingReplySender } from "../support/recording-reply-sender.ts";
 import { quotaPolicy } from "../support/quota-policy.ts";
+import { noCompaction } from "../support/no-compaction.ts";
 
 const noAck: Acknowledge = () => Promise.resolve();
 
@@ -36,6 +37,7 @@ function setup(
     sender,
     now: () => 1_700_000_005_000,
     quota: quotaPolicy(),
+    compactor: noCompaction,
   });
   return { repository, inference, sender, service };
 }

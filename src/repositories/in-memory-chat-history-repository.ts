@@ -80,6 +80,12 @@ export class InMemoryChatHistoryRepository implements ChatHistoryRepository {
     return Promise.resolve(this.entriesOf(tenantId, chatId).slice());
   }
 
+  replaceChat(tenantId: string, chatId: string, entries: readonly ChatEntry[]): Promise<void> {
+    const current = this.entriesOf(tenantId, chatId);
+    current.splice(0, current.length, ...entries);
+    return Promise.resolve();
+  }
+
   appendHumanIfAbsent(tenantId: string, chatId: string, entry: HumanEntry): Promise<AppendOutcome> {
     const entries = this.entriesOf(tenantId, chatId);
     const exists = entries.some(

@@ -10,6 +10,11 @@ const DUPLICATE_KEY_ERROR = 11000;
 const deliverySchema = z.enum(["pending", "sending", "sent", "unconfirmed", "rejected"]);
 const entrySchema = z.discriminatedUnion("role", [
   z.object({
+    role: z.literal("summary"),
+    text: z.string(),
+    receivedAt: z.number(),
+  }),
+  z.object({
     role: z.literal("human"),
     messageId: z.string(),
     text: z.string(),
@@ -55,6 +60,18 @@ export class MongoChatHistoryRepository implements ChatHistoryRepository {
       { projection: { _id: 0, entries: 1 } },
     );
     return doc === null ? [] : entriesSchema.parse(doc.entries);
+  }
+
+  async replaceChat(
+    tenantId: string,
+    chatId: string,
+    entries: readonly ChatEntry[],
+  ): Promise<void> {
+    await this.chats.updateOne(
+      { tenantId, chatId },
+      { $set: { entries: [...entries] } },
+      { upsert: true },
+    );
   }
 
   appendHumanIfAbsent(tenantId: string, chatId: string, entry: HumanEntry): Promise<AppendOutcome> {

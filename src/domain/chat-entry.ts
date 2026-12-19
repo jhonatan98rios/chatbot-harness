@@ -22,7 +22,18 @@ export interface AssistantEntry {
   readonly delivery: Delivery;
 }
 
-export type ChatEntry = HumanEntry | AssistantEntry;
+/**
+ * Compacted history of earlier entries, written by compaction (architecture §8, D14).
+ * Replaces the entries it summarizes. It has no `messageId`, so it is never a dedupe key.
+ */
+interface SummaryEntry {
+  readonly role: "summary";
+  readonly text: string;
+  /** Epoch milliseconds of the last entry it summarizes. */
+  readonly receivedAt: number;
+}
+
+export type ChatEntry = HumanEntry | AssistantEntry | SummaryEntry;
 
 /** Converts an inbound message into the human entry stored for it. */
 export function toHumanEntry(message: InboundMessage): HumanEntry {

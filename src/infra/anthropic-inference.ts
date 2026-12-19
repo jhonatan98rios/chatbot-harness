@@ -5,6 +5,7 @@ import type {
   InferenceResult,
   ThreadMessage,
 } from "../services/chat-message-service.ts";
+import type { Summarizer } from "../services/chat-compactor.ts";
 
 /** The part of the Anthropic SDK client this adapter uses. Injected, so tests need no network. */
 export interface MessagesApi {
@@ -80,4 +81,41 @@ export function toTurns(messages: readonly ThreadMessage[]): Anthropic.MessagePa
     }
   }
   return turns.map((turn) => ({ role: turn.role, content: turn.text }));
+}
+
+const SUMMARY_SYSTEM_PROMPT =
+  "Summarize this WhatsApp conversation between a customer and a business assistant. " +
+  "Keep facts, names, orders, prices, dates, open requests and decisions. " +
+  "Write the summary in the language of the conversation, in plain text, as short as possible.";
+
+export interface AnthropicSummarizerOptions {
+  readonly model: string;
+  readonly maxTokens: number;
+}
+
+/**
+ * Compaction through the Messages API (architecture §8, D14). Not charged to the tenant's quota (D63).
+ */
+export class AnthropicSummarizer implements Summarizer {
+  constructor(
+    private readonly api: MessagesApi,
+    private readonly options: AnthropicSummarizerOptions,
+  ) {}
+
+  async summarize(messages: readonly ThreadMessage[]): Promise<string> {
+    const response = await this.api.create({
+      model: this.options.model,
+      max_tokens: this.options.maxTokens,
+      system: SUMMARY_SYSTEM_PROMPT,
+      messages: toTurns(messages),
+    });
+    const text = response.content
+      .flatMap((block) => (block.type === "text" && block.text !== undefined ? [block.text] : []))
+      .join("")
+      .trim();
+    if (text === "") {
+      throw new Error("Anthropic returned no summary text");
+    }
+    return text;
+  }
 }

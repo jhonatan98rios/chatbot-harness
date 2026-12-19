@@ -4,12 +4,10 @@ import type { InboundMessage } from "../domain/inbound-message.ts";
 import { estimateTokens, periodFor } from "../domain/usage.ts";
 import type { ChatHistoryRepository } from "../repositories/chat-history-repository.ts";
 import type { UsageRepository } from "../repositories/usage-repository.ts";
+import type { Compactor } from "./chat-compactor.ts";
+import type { ThreadMessage } from "../domain/thread-message.ts";
 
-/** One entry of the thread handed to inference, in the order it is sent. */
-export interface ThreadMessage {
-  readonly role: "human" | "assistant";
-  readonly text: string;
-}
+export type { ThreadMessage };
 
 export interface InferenceRequest {
   readonly systemPrompt: string;
@@ -73,6 +71,7 @@ export interface ChatMessageDeps {
   readonly sender: ReplySender;
   readonly now: () => number;
   readonly quota: QuotaPolicy;
+  readonly compactor: Compactor;
 }
 
 /**
@@ -121,26 +120,26 @@ export class ChatMessageService {
     return [...stored, entry];
   }
 
-  /** Quota, inference, pending reply, send. Acknowledges only after the reply is sent. */
+  /** Quota, compaction, inference, pending reply, send. Acknowledges only after the reply is sent. */
   private async answer(
     message: InboundMessage,
     thread: readonly ChatEntry[],
     acknowledge: Acknowledge,
   ): Promise<HandleOutcome> {
     const { tenantId, chatId, messageId } = message;
-    const request: InferenceRequest = {
-      systemPrompt: await this.deps.repository.findSystemPrompt(tenantId),
-      sentAt: this.deps.now(),
-      timeZone: await this.deps.repository.findTimeZone(tenantId),
-      messages: toThreadMessages(thread),
-    };
-    const period = periodFor(request.sentAt);
-    const reserved = estimateTokens(JSON.stringify(request)) + this.deps.quota.reserveOutputTokens;
+    const sentAt = this.deps.now();
+    const period = periodFor(sentAt);
+    const estimate = await this.buildRequest(tenantId, thread, sentAt);
+    const reserved = estimateTokens(JSON.stringify(estimate)) + this.deps.quota.reserveOutputTokens;
     const { usage, limitTokens } = this.deps.quota;
     if (!(await usage.reserve(tenantId, period, reserved, limitTokens))) {
       await acknowledge();
       return "stored";
     }
+    // Compaction runs only with quota, and its model calls are not charged (D60, D63).
+    const compacted = await this.deps.compactor.compact(tenantId, chatId, thread, messageId);
+    const request =
+      compacted === thread ? estimate : await this.buildRequest(tenantId, compacted, sentAt);
     const result = await this.generate(tenantId, period, reserved, request);
     const pending: AssistantEntry = {
       role: "assistant",
@@ -153,6 +152,19 @@ export class ChatMessageService {
       return "in-progress";
     }
     return this.send(tenantId, chatId, pending, acknowledge);
+  }
+
+  private async buildRequest(
+    tenantId: string,
+    thread: readonly ChatEntry[],
+    sentAt: number,
+  ): Promise<InferenceRequest> {
+    return {
+      systemPrompt: await this.deps.repository.findSystemPrompt(tenantId),
+      sentAt,
+      timeZone: await this.deps.repository.findTimeZone(tenantId),
+      messages: toThreadMessages(thread),
+    };
   }
 
   /** Calls inference and corrects the reservation to the actual tokens, or returns it on failure (D62). */
@@ -226,7 +238,12 @@ function isHumanWith(entry: ChatEntry, messageId: string): entry is HumanEntry {
 }
 
 function toThreadMessages(entries: readonly ChatEntry[]): ThreadMessage[] {
-  return entries
-    .toSorted((a, b) => a.receivedAt - b.receivedAt)
-    .map((entry) => ({ role: entry.role, text: entry.text }));
+  return entries.toSorted((a, b) => a.receivedAt - b.receivedAt).map(toThreadMessage);
+}
+
+function toThreadMessage(entry: ChatEntry): ThreadMessage {
+  if (entry.role === "summary") {
+    return { role: "human", text: `Summary of the earlier conversation:\n${entry.text}` };
+  }
+  return { role: entry.role, text: entry.text };
 }

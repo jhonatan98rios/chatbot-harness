@@ -28,6 +28,8 @@ export interface ChatHistoryRepository {
     chatId: string,
     entry: AssistantEntry,
   ): Promise<AppendOutcome>;
+  /** Replaces the whole chat with `entries` (compaction, D20, D33). Creates the chat if absent. */
+  replaceChat(tenantId: string, chatId: string, entries: readonly ChatEntry[]): Promise<void>;
   /** Sets the delivery state of the reply to `replyTo`, only if it is currently `from`. */
   moveDelivery(ref: ReplyRef, from: Delivery, to: Delivery): Promise<boolean>;
   /** System prompt of the tenant. The same for all chats of the tenant. */
