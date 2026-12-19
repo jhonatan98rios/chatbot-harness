@@ -2,6 +2,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import type {
   Inference,
   InferenceRequest,
+  InferenceResult,
   ThreadMessage,
 } from "../services/chat-message-service.ts";
 
@@ -9,6 +10,7 @@ import type {
 export interface MessagesApi {
   create(params: Anthropic.MessageCreateParamsNonStreaming): Promise<{
     readonly content: readonly { readonly type: string; readonly text?: string }[];
+    readonly usage: { readonly input_tokens: number; readonly output_tokens: number };
   }>;
 }
 
@@ -44,7 +46,7 @@ export class AnthropicInference implements Inference {
     private readonly options: AnthropicInferenceOptions,
   ) {}
 
-  async generateReply(request: InferenceRequest): Promise<string> {
+  async generateReply(request: InferenceRequest): Promise<InferenceResult> {
     const response = await this.api.create({
       model: this.options.model,
       max_tokens: this.options.maxTokens,
@@ -58,7 +60,10 @@ export class AnthropicInference implements Inference {
     if (text === "") {
       throw new Error("Anthropic returned no text content");
     }
-    return text;
+    return {
+      text,
+      tokens: response.usage.input_tokens + response.usage.output_tokens,
+    };
   }
 }
 

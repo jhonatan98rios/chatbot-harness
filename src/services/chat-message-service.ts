@@ -1,7 +1,9 @@
 import type { AssistantEntry, ChatEntry, HumanEntry } from "../domain/chat-entry.ts";
 import { toHumanEntry } from "../domain/chat-entry.ts";
 import type { InboundMessage } from "../domain/inbound-message.ts";
+import { estimateTokens, periodFor } from "../domain/usage.ts";
 import type { ChatHistoryRepository } from "../repositories/chat-history-repository.ts";
+import type { UsageRepository } from "../repositories/usage-repository.ts";
 
 /** One entry of the thread handed to inference, in the order it is sent. */
 export interface ThreadMessage {
@@ -19,9 +21,23 @@ export interface InferenceRequest {
   readonly messages: readonly ThreadMessage[];
 }
 
-/** Port for inference. Resolves with the reply text, or rejects when no reply was produced. */
+/** A reply and the tokens it consumed (input plus output). */
+export interface InferenceResult {
+  readonly text: string;
+  readonly tokens: number;
+}
+
+/** Port for inference. Resolves with the reply, or rejects when no reply was produced. */
 export interface Inference {
-  generateReply(request: InferenceRequest): Promise<string>;
+  generateReply(request: InferenceRequest): Promise<InferenceResult>;
+}
+
+/** Token quota of a tenant per period (tenants.md §3). Limit and period are configuration (D12). */
+export interface QuotaPolicy {
+  readonly usage: UsageRepository;
+  readonly limitTokens: number;
+  /** Output tokens reserved on top of the estimated input, per call. */
+  readonly reserveOutputTokens: number;
 }
 
 export interface OutboundReply {
@@ -50,58 +66,112 @@ export type Acknowledge = () => Promise<void>;
 export type HandleOutcome =
   "answered" | "already-answered" | "unconfirmed" | "in-progress" | "discarded" | "stored";
 
+/** Ports and settings of the message service. */
+export interface ChatMessageDeps {
+  readonly repository: ChatHistoryRepository;
+  readonly inference: Inference;
+  readonly sender: ReplySender;
+  readonly now: () => number;
+  readonly quota: QuotaPolicy;
+}
+
 /**
  * Answers one inbound message through the repository, the inference port and the sender port.
  * Nothing is kept in memory after `handle` returns.
  *
  * 1. Read the chat. If a reply exists for this message, resume from its delivery state.
- * 2. Otherwise store the human entry if absent, call inference with the whole chat,
- *    store the reply as `pending`, send it, mark it `sent`, acknowledge.
+ * 2. Otherwise store the human entry if absent. Reserve quota for the call. Without quota,
+ *    acknowledge and stop: the message is stored, not answered (D59).
+ * 3. Call inference with the whole chat, record the actual tokens, store the reply as
+ *    `pending`, send it, mark it `sent`, acknowledge. If inference fails, the reservation is
+ *    returned (D62).
  * A failure before the acknowledgement leaves the SQS message in the queue; on redelivery
  * the stored state decides what happens next (no second inference call, no second send).
  */
 export class ChatMessageService {
-  constructor(
-    private readonly repository: ChatHistoryRepository,
-    private readonly inference: Inference,
-    private readonly sender: ReplySender,
-    private readonly now: () => number,
-  ) {}
+  constructor(private readonly deps: ChatMessageDeps) {}
 
   async handle(message: InboundMessage, acknowledge: Acknowledge): Promise<HandleOutcome> {
     const { tenantId, chatId, messageId } = message;
-    const stored = await this.repository.findChat(tenantId, chatId);
+    const stored = await this.deps.repository.findChat(tenantId, chatId);
     const reply = stored.find((entry) => isReplyTo(entry, messageId));
     if (reply !== undefined) {
       return this.resume(tenantId, chatId, reply, acknowledge);
     }
-
-    let thread: readonly ChatEntry[] = stored;
-    if (!stored.some((entry) => isHumanWith(entry, messageId))) {
-      const entry = toHumanEntry(message);
-      if ((await this.repository.appendHumanIfAbsent(tenantId, chatId, entry)) === "exists") {
-        return "in-progress";
-      }
-      thread = [...stored, entry];
+    const thread = await this.storeHuman(message, stored);
+    if (thread === undefined) {
+      return "in-progress";
     }
+    return this.answer(message, thread, acknowledge);
+  }
 
-    const text = await this.inference.generateReply({
-      systemPrompt: await this.repository.findSystemPrompt(tenantId),
-      sentAt: this.now(),
-      timeZone: await this.repository.findTimeZone(tenantId),
+  /** Stores the human entry unless it is there. Returns the thread, or undefined on a lost race. */
+  private async storeHuman(
+    message: InboundMessage,
+    stored: readonly ChatEntry[],
+  ): Promise<readonly ChatEntry[] | undefined> {
+    const { tenantId, chatId, messageId } = message;
+    if (stored.some((entry) => isHumanWith(entry, messageId))) {
+      return stored;
+    }
+    const entry = toHumanEntry(message);
+    if ((await this.deps.repository.appendHumanIfAbsent(tenantId, chatId, entry)) === "exists") {
+      return undefined;
+    }
+    return [...stored, entry];
+  }
+
+  /** Quota, inference, pending reply, send. Acknowledges only after the reply is sent. */
+  private async answer(
+    message: InboundMessage,
+    thread: readonly ChatEntry[],
+    acknowledge: Acknowledge,
+  ): Promise<HandleOutcome> {
+    const { tenantId, chatId, messageId } = message;
+    const request: InferenceRequest = {
+      systemPrompt: await this.deps.repository.findSystemPrompt(tenantId),
+      sentAt: this.deps.now(),
+      timeZone: await this.deps.repository.findTimeZone(tenantId),
       messages: toThreadMessages(thread),
-    });
+    };
+    const period = periodFor(request.sentAt);
+    const reserved = estimateTokens(JSON.stringify(request)) + this.deps.quota.reserveOutputTokens;
+    const { usage, limitTokens } = this.deps.quota;
+    if (!(await usage.reserve(tenantId, period, reserved, limitTokens))) {
+      await acknowledge();
+      return "stored";
+    }
+    const result = await this.generate(tenantId, period, reserved, request);
     const pending: AssistantEntry = {
       role: "assistant",
       replyTo: messageId,
-      text,
-      receivedAt: this.now(),
+      text: result.text,
+      receivedAt: this.deps.now(),
       delivery: "pending",
     };
-    if ((await this.repository.appendReplyIfAbsent(tenantId, chatId, pending)) === "exists") {
+    if ((await this.deps.repository.appendReplyIfAbsent(tenantId, chatId, pending)) === "exists") {
       return "in-progress";
     }
     return this.send(tenantId, chatId, pending, acknowledge);
+  }
+
+  /** Calls inference and corrects the reservation to the actual tokens, or returns it on failure (D62). */
+  private async generate(
+    tenantId: string,
+    period: string,
+    reserved: number,
+    request: InferenceRequest,
+  ): Promise<InferenceResult> {
+    const { usage } = this.deps.quota;
+    let result: InferenceResult;
+    try {
+      result = await this.deps.inference.generateReply(request);
+    } catch (error: unknown) {
+      await usage.adjust(tenantId, period, -reserved);
+      throw error;
+    }
+    await usage.adjust(tenantId, period, result.tokens - reserved);
+    return result;
   }
 
   /** Resumes a stored reply from its delivery state. Inference is never called here. */
@@ -116,7 +186,7 @@ export class ChatMessageService {
     }
     if (reply.delivery === "sending") {
       // Outcome unknown: the previous attempt may have reached WhatsApp. Never send again (D46).
-      await this.repository.moveDelivery(
+      await this.deps.repository.moveDelivery(
         { tenantId, chatId, replyTo: reply.replyTo },
         "sending",
         "unconfirmed",
@@ -135,13 +205,13 @@ export class ChatMessageService {
     acknowledge: Acknowledge,
   ): Promise<HandleOutcome> {
     const ref = { tenantId, chatId, replyTo: reply.replyTo };
-    const claimed = await this.repository.moveDelivery(ref, "pending", "sending");
+    const claimed = await this.deps.repository.moveDelivery(ref, "pending", "sending");
     if (!claimed) {
       return "in-progress";
     }
     // If send rejects, the state stays `sending` and the message is not acknowledged.
-    await this.sender.send({ tenantId, chatId, replyTo: reply.replyTo, text: reply.text });
-    await this.repository.moveDelivery(ref, "sending", "sent");
+    await this.deps.sender.send({ tenantId, chatId, replyTo: reply.replyTo, text: reply.text });
+    await this.deps.repository.moveDelivery(ref, "sending", "sent");
     await acknowledge();
     return "answered";
   }

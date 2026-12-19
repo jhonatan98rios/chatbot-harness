@@ -3,8 +3,11 @@ import { createHarness, HARNESS_NAME } from "../src/index.ts";
 import { InMemoryChatHistoryRepository } from "../src/repositories/in-memory-chat-history-repository.ts";
 import { FakeInference } from "./support/fake-inference.ts";
 import { InMemoryTenantRepository } from "./support/in-memory-tenant-repository.ts";
+import { InMemoryUsageRepository } from "./support/in-memory-usage-repository.ts";
 import type { Tenant } from "../src/domain/tenant.ts";
 import { RecordingReplySender } from "./support/recording-reply-sender.ts";
+
+const QUOTA = { limitTokens: 1_000_000, reserveOutputTokens: 1024 };
 
 const activeTenant: Tenant = {
   tenantId: "tenant-a",
@@ -32,6 +35,8 @@ describe("createHarness", () => {
     const { controller } = createHarness({
       repository,
       tenants,
+      usage: new InMemoryUsageRepository(),
+      quota: QUOTA,
       inference,
       sender,
       now: () => 5,
@@ -58,6 +63,8 @@ describe("createHarness", () => {
     const { service } = createHarness({
       repository: new InMemoryChatHistoryRepository(),
       tenants: new InMemoryTenantRepository(),
+      usage: new InMemoryUsageRepository(),
+      quota: QUOTA,
       inference: new FakeInference(),
       sender: new RecordingReplySender(),
     });

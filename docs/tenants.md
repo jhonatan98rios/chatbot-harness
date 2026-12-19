@@ -38,7 +38,7 @@ Tenant configuration must not be duplicated across services.
 Collection: `usage` (one document per tenant and period). Written only by the harness.
 
 - Holds the limit (set by the admin system or config; source open, see D12), the consumed tokens, and the period.
-- Before a Haiku call: one conditional update that increments the counter only if it stays under the limit. If the update does not match, the message is blocked (D59).
+- Before a Haiku call: one conditional update that increments the counter only if it stays under the limit. If the update does not match, the message is stored without a reply (D59). The reservation is the estimated input (UTF-8 bytes / 3) plus the output limit.
 - After the response: record the actual tokens used.
 - If the Haiku call fails because of our side, the reserved tokens are returned (D62).
 - Compaction calls do not consume quota (D63).

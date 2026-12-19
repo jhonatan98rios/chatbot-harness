@@ -11,9 +11,26 @@ import { MongoChatHistoryRepository } from "./repositories/mongo-chat-history-re
 import { LoggingMessageHandler } from "./infra/logging-message-handler.ts";
 import { TenantBoundHandler } from "./infra/tenant-bound-handler.ts";
 import { MongoTenantRepository } from "./repositories/mongo-tenant-repository.ts";
+import { MongoUsageRepository } from "./repositories/mongo-usage-repository.ts";
 import { parseTenant } from "./dtos/tenant.dto.ts";
 
 const MAX_OUTPUT_TOKENS = 1024;
+
+/**
+ * Token quota per tenant and period. The default is a placeholder until the owner sets the real
+ * value (D12). Set QUOTA_TOKENS_PER_PERIOD to override it.
+ */
+const PLACEHOLDER_QUOTA_TOKENS = 1_000_000;
+
+function quotaLimit(): number {
+  const raw = Bun.env.QUOTA_TOKENS_PER_PERIOD;
+  if (raw === undefined || raw === "") return PLACEHOLDER_QUOTA_TOKENS;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new Error("QUOTA_TOKENS_PER_PERIOD must be a positive integer");
+  }
+  return value;
+}
 
 function requireEnv(name: string): string {
   const value = Bun.env[name];
@@ -37,9 +54,13 @@ const queues = tenants.flatMap((tenant) =>
 if (queues.length === 0) {
   throw new Error("no active tenant with a queue in the tenants collection");
 }
+const usage = new MongoUsageRepository(mongo.db().collection("usage"));
+await usage.ensureIndexes();
 const harness = createHarness({
   repository,
   tenants: tenantRepository,
+  usage,
+  quota: { limitTokens: quotaLimit(), reserveOutputTokens: MAX_OUTPUT_TOKENS },
   inference: new AnthropicInference(
     new Anthropic({ apiKey: requireEnv("ANTHROPIC_API_KEY") }).messages,
     { model: Bun.env.ANTHROPIC_MODEL ?? "claude-haiku-5-5", maxTokens: MAX_OUTPUT_TOKENS },

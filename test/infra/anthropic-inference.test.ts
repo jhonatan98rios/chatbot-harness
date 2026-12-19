@@ -16,9 +16,15 @@ class FakeMessagesApi implements MessagesApi {
   readonly calls: unknown[] = [];
   constructor(private readonly content: readonly Block[]) {}
 
-  create(params: unknown): Promise<{ readonly content: readonly Block[] }> {
+  create(params: unknown): Promise<{
+    readonly content: readonly Block[];
+    readonly usage: { readonly input_tokens: number; readonly output_tokens: number };
+  }> {
     this.calls.push(params);
-    return Promise.resolve({ content: this.content });
+    return Promise.resolve({
+      content: this.content,
+      usage: { input_tokens: 10, output_tokens: 5 },
+    });
   }
 }
 
@@ -54,7 +60,7 @@ describe("AnthropicInference", () => {
       messages: THREAD,
     });
 
-    expect(reply).toBe("Olá!");
+    expect(reply).toEqual({ text: "Olá!", tokens: 15 });
     expect(api.calls).toEqual([EXPECTED_CALL]);
   });
 
@@ -73,7 +79,7 @@ describe("AnthropicInference", () => {
         timeZone: "America/Sao_Paulo",
         messages: [],
       }),
-    ).toBe("ab");
+    ).toMatchObject({ text: "ab" });
   });
 
   it("rejects when the response has no text", async () => {

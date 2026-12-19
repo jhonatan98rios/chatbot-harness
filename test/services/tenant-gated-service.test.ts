@@ -9,6 +9,7 @@ import { failureOf } from "../support/failure-of.ts";
 import { FakeInference } from "../support/fake-inference.ts";
 import { InMemoryTenantRepository } from "../support/in-memory-tenant-repository.ts";
 import { RecordingReplySender } from "../support/recording-reply-sender.ts";
+import { quotaPolicy } from "../support/quota-policy.ts";
 
 const tenant: Tenant = {
   tenantId: "tenant-a",
@@ -47,7 +48,13 @@ function setup(tenants: readonly Tenant[]) {
   const repository = new InMemoryChatHistoryRepository();
   const inference = new FakeInference("answer");
   const sender = new RecordingReplySender();
-  const inner = new ChatMessageService(repository, inference, sender, () => 5);
+  const inner = new ChatMessageService({
+    repository,
+    inference,
+    sender,
+    now: () => 5,
+    quota: quotaPolicy(),
+  });
   const service = new TenantGatedService(new InMemoryTenantRepository(tenants), repository, inner);
   return { repository, inference, sender, service };
 }
@@ -100,22 +107,29 @@ describe("TenantGatedService", () => {
   });
 });
 
+/** Gateway over a repository whose human append is `append`, with the inner service on `repository`. */
+function gatedWithAppend(
+  repository: InMemoryChatHistoryRepository,
+  append: InMemoryChatHistoryRepository["appendHumanIfAbsent"],
+): TenantGatedService {
+  const inner = new ChatMessageService({
+    repository,
+    inference: new FakeInference(),
+    sender: new RecordingReplySender(),
+    now: () => 5,
+    quota: quotaPolicy(),
+  });
+  return new TenantGatedService(
+    new InMemoryTenantRepository([{ ...tenant, billingStatus: "past_due" }]),
+    { appendHumanIfAbsent: append },
+    inner,
+  );
+}
+
 describe("TenantGatedService append failures", () => {
   it("does not acknowledge when the append fails, so the message is redelivered", async () => {
-    const repository = new InMemoryChatHistoryRepository();
-    const failing = {
-      appendHumanIfAbsent: () => Promise.reject(new Error("mongo down")),
-    };
-    const inner = new ChatMessageService(
-      repository,
-      new FakeInference(),
-      new RecordingReplySender(),
-      () => 5,
-    );
-    const service = new TenantGatedService(
-      new InMemoryTenantRepository([{ ...tenant, billingStatus: "past_due" }]),
-      failing,
-      inner,
+    const service = gatedWithAppend(new InMemoryChatHistoryRepository(), () =>
+      Promise.reject(new Error("mongo down")),
     );
     const { ack, count } = countingAck();
     const error = await failureOf(service.handle(message(), ack));
@@ -126,23 +140,13 @@ describe("TenantGatedService append failures", () => {
   it("stores the message on redelivery after an earlier failed append", async () => {
     const repository = new InMemoryChatHistoryRepository();
     let attempts = 0;
-    const flaky = {
-      appendHumanIfAbsent: (tenantId: string, chatId: string, entry: HumanEntry) => {
+    const service = gatedWithAppend(
+      repository,
+      (tenantId: string, chatId: string, entry: HumanEntry) => {
         attempts += 1;
         if (attempts === 1) return Promise.reject(new Error("mongo down"));
         return repository.appendHumanIfAbsent(tenantId, chatId, entry);
       },
-    };
-    const inner = new ChatMessageService(
-      repository,
-      new FakeInference(),
-      new RecordingReplySender(),
-      () => 5,
-    );
-    const service = new TenantGatedService(
-      new InMemoryTenantRepository([{ ...tenant, billingStatus: "past_due" }]),
-      flaky,
-      inner,
     );
     const { ack, count } = countingAck();
     await failureOf(service.handle(message(), ack));

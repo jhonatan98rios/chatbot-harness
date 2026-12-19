@@ -1,6 +1,7 @@
 import { SqsMessageController } from "./controllers/sqs-message-controller.ts";
 import type { ChatHistoryRepository } from "./repositories/chat-history-repository.ts";
 import type { TenantRepository } from "./repositories/tenant-repository.ts";
+import type { UsageRepository } from "./repositories/usage-repository.ts";
 import {
   ChatMessageService,
   type Inference,
@@ -14,6 +15,9 @@ export const HARNESS_NAME = "bun-harness";
 export interface HarnessPorts {
   readonly repository: ChatHistoryRepository;
   readonly tenants: TenantRepository;
+  readonly usage: UsageRepository;
+  /** Token quota per tenant and period. Values come from configuration (D12). */
+  readonly quota: { readonly limitTokens: number; readonly reserveOutputTokens: number };
   readonly inference: Inference;
   readonly sender: ReplySender;
   /** Epoch milliseconds. Injected so tests do not depend on the real clock. */
@@ -33,7 +37,17 @@ export function createHarness(ports: HarnessPorts): Harness {
   const service = new TenantGatedService(
     ports.tenants,
     ports.repository,
-    new ChatMessageService(ports.repository, ports.inference, ports.sender, ports.now ?? Date.now),
+    new ChatMessageService({
+      repository: ports.repository,
+      inference: ports.inference,
+      sender: ports.sender,
+      now: ports.now ?? Date.now,
+      quota: {
+        usage: ports.usage,
+        limitTokens: ports.quota.limitTokens,
+        reserveOutputTokens: ports.quota.reserveOutputTokens,
+      },
+    }),
   );
   return { service, controller: new SqsMessageController(service) };
 }

@@ -5,6 +5,7 @@ import { ChatMessageService, type Acknowledge } from "../../src/services/chat-me
 import { failureOf } from "../support/failure-of.ts";
 import { FakeInference } from "../support/fake-inference.ts";
 import { RecordingReplySender } from "../support/recording-reply-sender.ts";
+import { quotaPolicy } from "../support/quota-policy.ts";
 
 const noAck: Acknowledge = () => Promise.resolve();
 
@@ -29,7 +30,13 @@ function setup(
   service: ChatMessageService;
 } {
   const repository = new InMemoryChatHistoryRepository();
-  const service = new ChatMessageService(repository, inference, sender, () => 1_700_000_005_000);
+  const service = new ChatMessageService({
+    repository,
+    inference,
+    sender,
+    now: () => 1_700_000_005_000,
+    quota: quotaPolicy(),
+  });
   return { repository, inference, sender, service };
 }
 

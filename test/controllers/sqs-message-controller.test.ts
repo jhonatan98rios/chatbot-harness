@@ -4,6 +4,7 @@ import { InMemoryChatHistoryRepository } from "../../src/repositories/in-memory-
 import { ChatMessageService } from "../../src/services/chat-message-service.ts";
 import { FakeInference } from "../support/fake-inference.ts";
 import { RecordingReplySender } from "../support/recording-reply-sender.ts";
+import { quotaPolicy } from "../support/quota-policy.ts";
 
 const validBody = JSON.stringify({
   tenantId: "tenant-a",
@@ -20,12 +21,13 @@ function setup(): {
 } {
   const repository = new InMemoryChatHistoryRepository();
   const inference = new FakeInference("answer");
-  const service = new ChatMessageService(
+  const service = new ChatMessageService({
     repository,
     inference,
-    new RecordingReplySender(),
-    () => 0,
-  );
+    sender: new RecordingReplySender(),
+    now: () => 0,
+    quota: quotaPolicy(),
+  });
   return { repository, inference, controller: new SqsMessageController(service) };
 }
 
