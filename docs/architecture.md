@@ -27,6 +27,23 @@ WhatsApp → Lambda → SQS FIFO (one queue per tenant) → Bun Harness → Haik
 - The semaphore limits API calls, not local resources. There is no `/props`, no slots, and no degraded mode.
 - API rate limit (HTTP 429) and transient errors: retry with backoff. The exact handling is in D16 and still open.
 
+## 3a. Code layout
+
+```
+src/
+  domain/        entities and value types (ChatHistory, InboundMessage). No imports from other layers.
+  dtos/          edge validation with zod. Turns untrusted input into domain types.
+  repositories/  port (interface) for storage, plus adapters: in-memory today, Mongo goes here. Depends on domain only.
+  services/      business logic. Receives its dependencies in the constructor.
+  controllers/   entry point of each input (SQS body today). Decodes, validates, calls a service.
+test/
+  support/       test doubles (recording dispatcher, etc.). Adapters used in production code live in src/.
+```
+
+- Dependencies point inward. `dependency-cruiser` enforces it (`docs/quality.md`).
+- The SQS poller (AWS SDK) is not written yet. It will call the controller with each message body.
+- Chat history is a mutable entity, mutated only by the owning service before `save` (D20).
+
 ## 4. Chats and cache
 
 - Maximum of `MAX_CHATS_PER_TENANT` (20) active chats in memory per tenant. Global byte limit: `MAX_CACHE_BYTES`.

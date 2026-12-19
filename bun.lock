@@ -4,6 +4,9 @@
   "workspaces": {
     "": {
       "name": "bun-harness",
+      "dependencies": {
+        "zod": "^4.6.7",
+      },
       "devDependencies": {
         "@eslint-community/eslint-plugin-eslint-comments": "^4.8.1",
         "@eslint/js": "^10.0.1",

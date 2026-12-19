@@ -1,4 +1,9 @@
 // Layer and cycle rules. See docs/quality.md, "Layered architecture" section.
+// Layers: domain (no internal deps), repositories and dtos (domain only),
+// services (domain, repositories), controllers (services, dtos), index (entrypoint).
+const UPPER_LAYERS = "^src/(controllers|services|dtos|repositories)/";
+const ENTRYPOINT = "^src/index\\.ts$";
+
 /** @type {import('dependency-cruiser').IConfiguration} */
 export default {
   forbidden: [
@@ -10,18 +15,39 @@ export default {
       to: { circular: true },
     },
     {
-      name: "domain-no-infra",
+      name: "domain-is-isolated",
       severity: "error",
-      comment: "domain/ must not import from infra/. Domain logic must run without network.",
-      from: { path: "^src/domain" },
-      to: { path: "^src/infra" },
+      comment: "domain/ must not import other layers. Domain logic runs without I/O.",
+      from: { path: "^src/domain/" },
+      to: { path: `${UPPER_LAYERS}|${ENTRYPOINT}` },
     },
     {
-      name: "infra-no-entrypoint",
+      name: "repositories-no-upper-layers",
       severity: "error",
-      comment: "infra/ must not import from the entrypoint.",
-      from: { path: "^src/infra" },
-      to: { path: "^src/index\\.ts$" },
+      comment: "repositories/ may depend only on domain/.",
+      from: { path: "^src/repositories/" },
+      to: { path: `^src/(controllers|services|dtos)/|${ENTRYPOINT}` },
+    },
+    {
+      name: "dtos-no-upper-layers",
+      severity: "error",
+      comment: "dtos/ may depend only on domain/ (and zod).",
+      from: { path: "^src/dtos/" },
+      to: { path: `^src/(controllers|services|repositories)/|${ENTRYPOINT}` },
+    },
+    {
+      name: "services-no-edge",
+      severity: "error",
+      comment: "services/ must not depend on controllers/ or dtos/ (edge code).",
+      from: { path: "^src/services/" },
+      to: { path: `^src/(controllers|dtos)/|${ENTRYPOINT}` },
+    },
+    {
+      name: "no-entrypoint-import",
+      severity: "error",
+      comment: "Only the entrypoint may depend on index.ts. Nothing imports it.",
+      from: { path: "^src/(controllers|services|dtos|repositories|domain)/" },
+      to: { path: ENTRYPOINT },
     },
     {
       name: "src-no-tests",
@@ -34,7 +60,7 @@ export default {
       name: "no-orphans",
       severity: "warn",
       comment: "File with no incoming or outgoing dependencies.",
-      from: { orphan: true, pathNot: ["^src/index\\.ts$", "\\.test\\.ts$"] },
+      from: { orphan: true, pathNot: [ENTRYPOINT, "\\.test\\.ts$", "^test/support/"] },
       to: {},
     },
   ],

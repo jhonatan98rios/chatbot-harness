@@ -57,12 +57,16 @@ Forbidden, with a lint error:
 
 ## Layered architecture
 
-`dependency-cruiser` enforces these rules:
+`dependency-cruiser` enforces these rules (layers in `docs/architecture.md`, section 3a):
 
-- `domain/` (chat, snapshot, cache, eviction, compaction) does not import from `infra/` (SQS, Mongo, HTTP, Anthropic, WhatsApp).
-- `infra/` does not import from `index.ts`.
+- `domain/` imports no other layer.
+- `repositories/` and `dtos/` import only `domain/` (dtos also use zod).
+- `services/` does not import `controllers/` or `dtos/`.
+- Nothing imports `index.ts`.
 - No dependency cycles.
 - Test code does not go into `src/`.
+
+Verified: a temporary `domain/` file importing `dtos/` fails the gate with `domain-is-isolated`.
 
 This separation is what makes the eviction and CAS logic testable without network.
 
@@ -138,7 +142,7 @@ Defaults chosen, for review:
 Installation findings:
 
 - **TypeScript pinned to `~5.9`.** The `typescript` 7.x package breaks `ts-api-utils`, used by `typescript-eslint`, and ESLint crashes. `typescript-eslint` accepts `<6.1`.
-- **Coverage:** Bun 1.3.14 enforces only a global numeric `coverageThreshold`. The per-metric form (`{ line, function }`) is not enforced: the build passed with 50% coverage. So the threshold is global (0.9). A 90% threshold only for `src/domain/` is not possible with the current tool. Option: a script that reads the report.
+- **Coverage:** Bun 1.3.14 enforces only a numeric `coverageThreshold` (the per-metric form `{ line, function }` is not enforced). It applies **per file**, not to the total: a file under the threshold fails the run without a message. Verified with a test double at 66.67% functions. Test doubles are excluded with `coveragePathIgnorePatterns = ["test/support/**"]`. A stricter per-folder threshold for `src/domain/` is still not possible with this tool.
 - **`jscpd`** reports "analyzed no files" while files are smaller than `minLines`. It is a warning, not an error. It goes away once there is code.
 - **Gitleaks** is an external binary and is not installed on this machine. `secrets:check` exists but is **not in `check`**. It joins once installed. Pending.
 - **Dependency-cruiser** uses `.dependency-cruiser.mjs` because the package is ESM (`"type": "module"`).
