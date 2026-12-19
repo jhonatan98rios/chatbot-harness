@@ -3,6 +3,8 @@ import {
   type DeleteMessageCommandOutput,
   ReceiveMessageCommand,
   type ReceiveMessageCommandOutput,
+  SendMessageCommand,
+  type SendMessageCommandOutput,
 } from "@aws-sdk/client-sqs";
 import type { QueueClient, ReceivedMessage } from "./sqs-poller.ts";
 
@@ -10,7 +12,11 @@ import type { QueueClient, ReceivedMessage } from "./sqs-poller.ts";
 export interface SqsSender {
   send(command: ReceiveMessageCommand): Promise<ReceiveMessageCommandOutput>;
   send(command: DeleteMessageCommand): Promise<DeleteMessageCommandOutput>;
+  send(command: SendMessageCommand): Promise<SendMessageCommandOutput>;
 }
+
+/** Message group of dead-lettered messages. They are not ordered with any chat. */
+const DEAD_LETTER_GROUP = "dead-letter";
 
 /** AWS SDK adapter of QueueClient. The SQS client is injected (LocalStack or AWS). */
 export class AwsSqsQueueClient implements QueueClient {
@@ -37,6 +43,16 @@ export class AwsSqsQueueClient implements QueueClient {
   async remove(queueUrl: string, receiptHandle: string): Promise<void> {
     await this.sqs.send(
       new DeleteMessageCommand({ QueueUrl: queueUrl, ReceiptHandle: receiptHandle }),
+    );
+  }
+
+  async send(queueUrl: string, body: string): Promise<void> {
+    await this.sqs.send(
+      new SendMessageCommand({
+        QueueUrl: queueUrl,
+        MessageBody: body,
+        MessageGroupId: DEAD_LETTER_GROUP,
+      }),
     );
   }
 }

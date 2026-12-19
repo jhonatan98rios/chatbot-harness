@@ -4,19 +4,22 @@ import {
   type DeleteMessageCommandOutput,
   ReceiveMessageCommand,
   type ReceiveMessageCommandOutput,
+  SendMessageCommand,
+  type SendMessageCommandOutput,
 } from "@aws-sdk/client-sqs";
 import { AwsSqsQueueClient, type SqsSender } from "../../src/infra/aws-sqs-queue-client.ts";
 
 /** Records every command and answers ReceiveMessage with `messages`. */
 class FakeSqs implements SqsSender {
-  readonly commands: (ReceiveMessageCommand | DeleteMessageCommand)[] = [];
+  readonly commands: (ReceiveMessageCommand | DeleteMessageCommand | SendMessageCommand)[] = [];
   constructor(private readonly messages: ReceiveMessageCommandOutput["Messages"] = []) {}
 
   send(command: ReceiveMessageCommand): Promise<ReceiveMessageCommandOutput>;
   send(command: DeleteMessageCommand): Promise<DeleteMessageCommandOutput>;
+  send(command: SendMessageCommand): Promise<SendMessageCommandOutput>;
   send(
-    command: ReceiveMessageCommand | DeleteMessageCommand,
-  ): Promise<ReceiveMessageCommandOutput | DeleteMessageCommandOutput> {
+    command: ReceiveMessageCommand | DeleteMessageCommand | SendMessageCommand,
+  ): Promise<ReceiveMessageCommandOutput | DeleteMessageCommandOutput | SendMessageCommandOutput> {
     this.commands.push(command);
     if (command instanceof ReceiveMessageCommand) {
       return Promise.resolve({ $metadata: {}, Messages: this.messages });
@@ -53,4 +56,18 @@ it("deletes a message by receipt handle", async () => {
   const [command] = sqs.commands;
   expect(command).toBeInstanceOf(DeleteMessageCommand);
   expect(command?.input).toEqual({ QueueUrl: "q", ReceiptHandle: "h1" });
+});
+
+it("sends a body to a FIFO queue with the dead-letter message group", async () => {
+  const sqs = new FakeSqs();
+
+  await new AwsSqsQueueClient(sqs).send("q-dlq.fifo", "bad body");
+
+  const [command] = sqs.commands;
+  expect(command).toBeInstanceOf(SendMessageCommand);
+  expect(command?.input).toEqual({
+    QueueUrl: "q-dlq.fifo",
+    MessageBody: "bad body",
+    MessageGroupId: "dead-letter",
+  });
 });

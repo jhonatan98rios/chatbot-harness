@@ -3,6 +3,7 @@ import type { ProcessOutcome } from "../../src/controllers/sqs-message-controlle
 import type { Acknowledge } from "../../src/services/chat-message-service.ts";
 import {
   SqsPoller,
+  deadLetterUrlFor,
   type MessageHandler,
   type QueueClient,
   type ReceivedMessage,
@@ -13,8 +14,18 @@ const URL = "queue-a.fifo";
 /** Serves the batches in order, then empty receives. Records removed receipt handles. */
 class FakeQueue implements QueueClient {
   readonly removed: string[] = [];
+  readonly sent: { queueUrl: string; body: string }[] = [];
   receives = 0;
-  constructor(private readonly batches: ReceivedMessage[][] = []) {}
+  constructor(
+    private readonly batches: ReceivedMessage[][] = [],
+    private readonly sendFails = false,
+  ) {}
+
+  send(queueUrl: string, body: string): Promise<void> {
+    if (this.sendFails) return Promise.reject(new Error("dlq unavailable"));
+    this.sent.push({ queueUrl, body });
+    return Promise.resolve();
+  }
 
   receive(): Promise<readonly ReceivedMessage[]> {
     this.receives += 1;
@@ -83,8 +94,28 @@ it("removes an invalid message and reports it", async () => {
   });
 
   await poller.pollOnce(URL);
+  expect(queue.sent).toEqual([{ queueUrl: "queue-a-dlq.fifo", body: "b" }]);
   expect(queue.removed).toEqual(["h1"]);
   expect(errors).toEqual(["rejected: body: bad"]);
+});
+
+it("keeps an invalid message in the queue when the dead-letter copy fails", async () => {
+  const queue = new FakeQueue([one], true);
+  const poller = new SqsPoller({
+    client: queue,
+    controller: handlerOf({ outcome: { status: "rejected", issues: ["body: bad"] } }),
+    onError: ignore,
+  });
+
+  await poller.pollOnce(URL);
+  expect(queue.removed).toEqual([]);
+});
+
+it("derives the dead-letter URL from the main queue URL", () => {
+  expect(deadLetterUrlFor("http://localhost:4566/000000000000/harness-client-a.fifo")).toBe(
+    "http://localhost:4566/000000000000/harness-client-a-dlq.fifo",
+  );
+  expect(() => deadLetterUrlFor("not-fifo")).toThrow("not a FIFO queue");
 });
 
 it("reports a handling error and keeps the message in the queue", async () => {
@@ -132,6 +163,7 @@ it("reports a failed receive and continues polling", async () => {
       return receives === 1 ? Promise.reject(new Error("network")) : Promise.resolve([]);
     },
     remove: ignore,
+    send: ignore,
   };
   const poller = new SqsPoller({
     client,

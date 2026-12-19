@@ -1,9 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import type { InboundMessage } from "../../src/domain/inbound-message.ts";
+import type { HumanEntry } from "../../src/domain/chat-entry.ts";
 import type { Tenant } from "../../src/domain/tenant.ts";
 import { InMemoryChatHistoryRepository } from "../../src/repositories/in-memory-chat-history-repository.ts";
 import { ChatMessageService, type Acknowledge } from "../../src/services/chat-message-service.ts";
 import { TenantGatedService } from "../../src/services/tenant-gated-service.ts";
+import { failureOf } from "../support/failure-of.ts";
 import { FakeInference } from "../support/fake-inference.ts";
 import { InMemoryTenantRepository } from "../support/in-memory-tenant-repository.ts";
 import { RecordingReplySender } from "../support/recording-reply-sender.ts";
@@ -94,6 +96,58 @@ describe("TenantGatedService", () => {
     const { repository, service } = setup([{ ...tenant, billingStatus: "past_due" }]);
     await service.handle(message(), () => Promise.resolve());
     await service.handle(message(), () => Promise.resolve());
+    expect(await repository.findChat("tenant-a", "chat-1")).toHaveLength(1);
+  });
+});
+
+describe("TenantGatedService append failures", () => {
+  it("does not acknowledge when the append fails, so the message is redelivered", async () => {
+    const repository = new InMemoryChatHistoryRepository();
+    const failing = {
+      appendHumanIfAbsent: () => Promise.reject(new Error("mongo down")),
+    };
+    const inner = new ChatMessageService(
+      repository,
+      new FakeInference(),
+      new RecordingReplySender(),
+      () => 5,
+    );
+    const service = new TenantGatedService(
+      new InMemoryTenantRepository([{ ...tenant, billingStatus: "past_due" }]),
+      failing,
+      inner,
+    );
+    const { ack, count } = countingAck();
+    const error = await failureOf(service.handle(message(), ack));
+    expect(error).toBeInstanceOf(Error);
+    expect(count()).toBe(0);
+  });
+
+  it("stores the message on redelivery after an earlier failed append", async () => {
+    const repository = new InMemoryChatHistoryRepository();
+    let attempts = 0;
+    const flaky = {
+      appendHumanIfAbsent: (tenantId: string, chatId: string, entry: HumanEntry) => {
+        attempts += 1;
+        if (attempts === 1) return Promise.reject(new Error("mongo down"));
+        return repository.appendHumanIfAbsent(tenantId, chatId, entry);
+      },
+    };
+    const inner = new ChatMessageService(
+      repository,
+      new FakeInference(),
+      new RecordingReplySender(),
+      () => 5,
+    );
+    const service = new TenantGatedService(
+      new InMemoryTenantRepository([{ ...tenant, billingStatus: "past_due" }]),
+      flaky,
+      inner,
+    );
+    const { ack, count } = countingAck();
+    await failureOf(service.handle(message(), ack));
+    expect(await service.handle(message(), ack)).toBe("stored");
+    expect(count()).toBe(1);
     expect(await repository.findChat("tenant-a", "chat-1")).toHaveLength(1);
   });
 });

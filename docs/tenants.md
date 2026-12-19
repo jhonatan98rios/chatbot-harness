@@ -52,6 +52,7 @@ Unchanged from the architecture. Every chat document has `tenantId`. Every query
 ## 5. Queue and Runtime
 
 - The admin system creates the tenant's FIFO queue on LocalStack in development (D57). The name is derived from `slug`. Creation is idempotent.
+- Each main queue `harness-<slug>.fifo` has a dead-letter queue `harness-<slug>-dlq.fifo`, created with it (FIFO). The main queue's redrive policy sends a message to the dead-letter queue after 5 receives without deletion (D30). The harness derives the dead-letter URL from the main queue URL and does not store it in the tenant document.
 - Until the admin system exists, a seed tenant document points `queueUrl` at a queue already created by the LocalStack init script (e.g. `harness-client-a.fifo`). The harness does not create queues.
 - At startup the harness reads tenants with a `queueUrl` and runs one poller per queue. The Lambda publishes for every tenant, so the gateway (§6) decides per message.
 - Every message is processed in the context of its tenant. Redelivery rules are unchanged (D25, D30, D45, D46).
@@ -62,7 +63,8 @@ The Lambda publishes every message. The harness gateway runs first (D59):
 
 - Tenant not `active`: discard. Acknowledge, store nothing, no reply.
 - `billingStatus` not `active`, or quota exhausted: persist the message in MongoDB, no Haiku call, no reply, no compaction. Acknowledge. The next message from the chat with quota gets a reply to the whole thread, after compaction (D60). Forced cut-off for extreme backlogs is D61.
-- Infrastructure errors (queue, MongoDB, Haiku, WhatsApp) follow the existing retry rules and end in the DLQ (D29, D30). The DLQ is not used for gateway outcomes.
+- Invalid messages (not JSON, failed contract, or a `tenantId` that does not match the queue's tenant) are copied to the dead-letter queue and then deleted from the main queue. They are not retried (D29).
+- Infrastructure errors (queue, MongoDB, Haiku, WhatsApp) are not acknowledged. SQS redelivers them. After 5 receives the redrive policy moves them to the dead-letter queue (D30). The DLQ is not used for gateway outcomes.
 
 ## 7. Isolation
 

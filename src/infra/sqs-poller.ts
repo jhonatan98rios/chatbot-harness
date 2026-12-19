@@ -10,6 +10,20 @@ export interface ReceivedMessage {
 export interface QueueClient {
   receive(queueUrl: string): Promise<readonly ReceivedMessage[]>;
   remove(queueUrl: string, receiptHandle: string): Promise<void>;
+  /** Sends a body to a FIFO queue. Used for the dead-letter queue (D29). */
+  send(queueUrl: string, body: string): Promise<void>;
+}
+
+/**
+ * URL of the dead-letter queue of a main queue: `harness-<slug>.fifo` maps to
+ * `harness-<slug>-dlq.fifo` (tenants.md §5). The main queue's redrive policy (D30) uses the same pair.
+ */
+export function deadLetterUrlFor(queueUrl: string): string {
+  const base = /^(.+)\.fifo$/.exec(queueUrl)?.[1];
+  if (base === undefined) {
+    throw new Error(`queue ${queueUrl} is not a FIFO queue`);
+  }
+  return `${base}-dlq.fifo`;
 }
 
 /** The part of SqsMessageController the poller uses. */
@@ -58,8 +72,11 @@ export class SqsPoller {
     try {
       const outcome = await this.deps.controller.handle(message.body, acknowledge);
       if (outcome.status === "rejected") {
-        await this.deps.onError(new Error(`rejected: ${outcome.issues.join("; ")}`), queueUrl);
+        // Copy to the dead-letter queue before deleting the original (D29). If the copy fails,
+        // the error is reported and the original stays in the queue.
+        await this.deps.client.send(deadLetterUrlFor(queueUrl), message.body);
         await acknowledge();
+        await this.deps.onError(new Error(`rejected: ${outcome.issues.join("; ")}`), queueUrl);
       }
     } catch (error: unknown) {
       await this.deps.onError(error, queueUrl);
