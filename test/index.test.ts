@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { createHarness, HARNESS_NAME, type Harness } from "../src/index.ts";
-import { InMemoryChatHistoryRepository } from "../src/repositories/in-memory-chat-history-repository.ts";
+import { describe, expect, it } from "bun:test";
+import { createHarness, HARNESS_NAME } from "../src/index.ts";
 import { RecordingThreadDispatcher } from "./support/recording-thread-dispatcher.ts";
+import { InMemoryChatHistoryRepository } from "./support/in-memory-chat-history-repository.ts";
 
 describe("entrypoint", () => {
   it("exports the harness name", () => {
@@ -10,24 +10,10 @@ describe("entrypoint", () => {
 });
 
 describe("createHarness", () => {
-  const harnesses: Harness[] = [];
-  const repository = new InMemoryChatHistoryRepository();
-  const dispatcher = new RecordingThreadDispatcher();
-
-  function build(): Harness {
-    const harness = createHarness({ repository, dispatcher });
-    harnesses.push(harness);
-    return harness;
-  }
-
-  afterEach(() => {
-    for (const harness of harnesses.splice(0)) {
-      harness.service.close();
-    }
-  });
-
-  it("wires the controller to a service that stores valid messages", async () => {
-    const { controller } = build();
+  it("wires the controller to a service that answers valid messages", async () => {
+    const repository = new InMemoryChatHistoryRepository();
+    const dispatcher = new RecordingThreadDispatcher();
+    const { controller } = createHarness({ repository, dispatcher });
     const body = JSON.stringify({
       tenantId: "tenant-a",
       chatId: "chat-1",
@@ -38,18 +24,16 @@ describe("createHarness", () => {
 
     const outcome = await controller.handle(body, () => Promise.resolve());
 
-    expect(outcome).toEqual({ status: "stored" });
-    expect(await repository.findMessages("tenant-a", "chat-1")).toEqual([
-      { messageId: "msg-1", role: "human", text: "hello", receivedAt: 1_700_000_000_000 },
+    expect(outcome).toEqual({ status: "answered" });
+    expect(dispatcher.threads).toHaveLength(1);
+    expect(await repository.findChat("tenant-a", "chat-1")).toEqual([
+      {
+        messageId: "msg-1",
+        role: "human",
+        text: "hello",
+        receivedAt: 1_700_000_000_000,
+        answered: true,
+      },
     ]);
-  });
-
-  it("rejects invalid input through the wired controller and stores nothing", async () => {
-    const { controller } = build();
-
-    const outcome = await controller.handle("not json", () => Promise.resolve());
-
-    expect(outcome).toEqual({ status: "rejected", issues: ["body: not valid JSON"] });
-    expect(await repository.findMessages("tenant-a", "chat-invalid")).toEqual([]);
   });
 });

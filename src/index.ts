@@ -4,11 +4,6 @@ import { ChatMessageService, type ThreadDispatcher } from "./services/chat-messa
 
 export const HARNESS_NAME = "bun-harness";
 
-/** Quiet period per chat before its thread is dispatched (decisions.md, D23). */
-const DEBOUNCE_MS = 10_000;
-/** Unanswered messages per chat that dispatch at once (decisions.md, D23). */
-const MAX_UNANSWERED = 10;
-
 /** Adapters supplied by the composition root: storage and inference/reply. */
 export interface HarnessPorts {
   readonly repository: ChatHistoryRepository;
@@ -25,9 +20,6 @@ export interface Harness {
  * Does not start anything: the SQS poller is not written yet (docs/architecture.md, section 3a).
  */
 export function createHarness(ports: HarnessPorts): Harness {
-  const service = new ChatMessageService(ports.repository, ports.dispatcher, {
-    debounceMs: DEBOUNCE_MS,
-    maxUnanswered: MAX_UNANSWERED,
-  });
+  const service = new ChatMessageService(ports.repository, ports.dispatcher);
   return { service, controller: new SqsMessageController(service) };
 }

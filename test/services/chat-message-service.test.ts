@@ -1,24 +1,8 @@
-import { afterEach, expect, it } from "bun:test";
+import { expect, it } from "bun:test";
 import type { InboundMessage } from "../../src/domain/inbound-message.ts";
-import {
-  ChatMessageService,
-  type Acknowledge,
-  type ChatMessageServiceOptions,
-} from "../../src/services/chat-message-service.ts";
-import { InMemoryChatHistoryRepository } from "../../src/repositories/in-memory-chat-history-repository.ts";
+import { ChatMessageService, type Acknowledge } from "../../src/services/chat-message-service.ts";
 import { RecordingThreadDispatcher } from "../support/recording-thread-dispatcher.ts";
-
-const OPTIONS: ChatMessageServiceOptions = { debounceMs: 30, maxUnanswered: 10 };
-const AFTER_WINDOW_MS = 120;
-
-const services: ChatMessageService[] = [];
-
-afterEach(() => {
-  for (const service of services) {
-    service.close();
-  }
-  services.length = 0;
-});
+import { InMemoryChatHistoryRepository } from "../support/in-memory-chat-history-repository.ts";
 
 function inbound(overrides: Partial<InboundMessage> = {}): InboundMessage {
   return {
@@ -39,203 +23,150 @@ function ackFor(log: string[], label: string): Acknowledge {
   };
 }
 
-function setup(
-  options: ChatMessageServiceOptions = OPTIONS,
-  dispatcher = new RecordingThreadDispatcher(),
-): {
+function setup(dispatcher = new RecordingThreadDispatcher()): {
   repository: InMemoryChatHistoryRepository;
   dispatcher: RecordingThreadDispatcher;
   service: ChatMessageService;
 } {
   const repository = new InMemoryChatHistoryRepository();
-  const service = new ChatMessageService(repository, dispatcher, options);
-  services.push(service);
-  return { repository, dispatcher, service };
+  return { repository, dispatcher, service: new ChatMessageService(repository, dispatcher) };
 }
 
-it("persists each message in arrival order", async () => {
-  const { repository, service } = setup();
+it("stores, dispatches, marks answered and acknowledges one message", async () => {
+  const { repository, dispatcher, service } = setup();
   const log: string[] = [];
 
-  await service.recordInbound(inbound({ messageId: "m1", text: "first" }), ackFor(log, "m1"));
-  await service.recordInbound(inbound({ messageId: "m2", text: "second" }), ackFor(log, "m2"));
+  const outcome = await service.handle(inbound(), ackFor(log, "m1"));
 
-  const stored = await repository.findMessages("tenant-a", "chat-1");
-  expect(stored.map((message) => message.text)).toEqual(["first", "second"]);
-});
-
-it("dispatches the whole thread once after a burst of messages", async () => {
-  const { dispatcher, service } = setup();
-  const log: string[] = [];
-
-  await service.recordInbound(inbound({ messageId: "m1", text: "one" }), ackFor(log, "m1"));
-  await service.recordInbound(inbound({ messageId: "m2", text: "two" }), ackFor(log, "m2"));
-  await service.recordInbound(inbound({ messageId: "m3", text: "three" }), ackFor(log, "m3"));
-  await Bun.sleep(AFTER_WINDOW_MS);
-
+  expect(outcome).toBe("answered");
   expect(dispatcher.threads).toHaveLength(1);
-  expect(dispatcher.threads[0]?.messages.map((message) => message.text)).toEqual([
-    "one",
-    "two",
-    "three",
+  expect(dispatcher.threads[0]?.messages.map((message) => message.text)).toEqual(["hello"]);
+  expect(await repository.findChat("tenant-a", "chat-1")).toEqual([
+    {
+      messageId: "msg-1",
+      role: "human",
+      text: "hello",
+      receivedAt: 1_700_000_000_000,
+      answered: true,
+    },
   ]);
+  expect(log).toEqual(["m1"]);
 });
 
-it("does not dispatch before the debounce window closes", async () => {
+it("dispatches the chat sorted by the Lambda timestamp, not by arrival order", async () => {
   const { dispatcher, service } = setup();
+  const noAck = (): Promise<void> => Promise.resolve();
 
-  await service.recordInbound(inbound(), ackFor([], "m1"));
+  await service.handle(inbound({ messageId: "late", receivedAt: 3_000, text: "c" }), noAck);
+  await service.handle(inbound({ messageId: "early", receivedAt: 1_000, text: "a" }), noAck);
 
-  expect(dispatcher.threads).toHaveLength(0);
+  const thread = dispatcher.threads[1];
+  expect(thread?.messages.map((message) => message.text)).toEqual(["a", "c"]);
 });
 
-it("restores a chat from the repository and dispatches the stored thread with the new message", async () => {
+it("sends the earlier answered messages of the chat with the new one", async () => {
   const { repository, dispatcher, service } = setup();
-  await repository.appendMessage("tenant-a", "chat-1", {
-    messageId: "old",
-    role: "human",
-    text: "earlier",
-    receivedAt: 1,
-  });
+  const noAck = (): Promise<void> => Promise.resolve();
+  await service.handle(inbound({ messageId: "m1", text: "first" }), noAck);
 
-  await service.recordInbound(inbound({ messageId: "new", text: "now" }), ackFor([], "new"));
-  await Bun.sleep(AFTER_WINDOW_MS);
+  await service.handle(inbound({ messageId: "m2", text: "second" }), noAck);
 
-  expect(dispatcher.threads[0]?.messages.map((message) => message.text)).toEqual([
-    "earlier",
-    "now",
+  expect(dispatcher.threads[1]?.messages.map((message) => message.text)).toEqual([
+    "first",
+    "second",
   ]);
+  expect(await repository.findChat("tenant-a", "chat-1")).toHaveLength(2);
 });
 
-it("keeps dispatched threads as snapshots when later messages arrive", async () => {
-  const { dispatcher, service } = setup();
-
-  await service.recordInbound(inbound({ messageId: "m1", text: "first" }), ackFor([], "m1"));
-  await Bun.sleep(AFTER_WINDOW_MS);
-  await service.recordInbound(inbound({ messageId: "m2", text: "second" }), ackFor([], "m2"));
-  await Bun.sleep(AFTER_WINDOW_MS);
-
-  expect(dispatcher.threads).toHaveLength(2);
-  expect(dispatcher.threads[0]?.messages).toHaveLength(1);
-  expect(dispatcher.threads[1]?.messages).toHaveLength(2);
-});
-
-it("keeps histories of the same chat id separate across tenants", async () => {
-  const { repository, dispatcher, service } = setup();
-
-  await service.recordInbound(inbound({ tenantId: "tenant-a", text: "from A" }), ackFor([], "a"));
-  await service.recordInbound(inbound({ tenantId: "tenant-b", text: "from B" }), ackFor([], "b"));
-  await Bun.sleep(AFTER_WINDOW_MS);
-
-  expect(await repository.findMessages("tenant-a", "chat-1")).toHaveLength(1);
-  expect(await repository.findMessages("tenant-b", "chat-1")).toHaveLength(1);
-  const byTenant = dispatcher.threads.map((thread) => [
-    thread.tenantId,
-    thread.messages.map((message) => message.text),
-  ]);
-  expect(byTenant).toEqual([
-    ["tenant-a", ["from A"]],
-    ["tenant-b", ["from B"]],
-  ]);
-});
-
-it("dispatches each chat of a tenant on its own window", async () => {
-  const { dispatcher, service } = setup();
-
-  await service.recordInbound(inbound({ chatId: "chat-1", text: "one" }), ackFor([], "c1"));
-  await service.recordInbound(inbound({ chatId: "chat-2", text: "two" }), ackFor([], "c2"));
-  await Bun.sleep(AFTER_WINDOW_MS);
-
-  const chatIds = dispatcher.threads.map((thread) => thread.chatId);
-  expect(chatIds).toHaveLength(2);
-  expect(chatIds).toContain("chat-1");
-  expect(chatIds).toContain("chat-2");
-});
-
-it("returns no stored messages for a chat that never received a message", async () => {
-  const { repository } = setup();
-  expect(await repository.findMessages("tenant-a", "unknown")).toEqual([]);
-});
-
-it("cancels pending dispatches on close", async () => {
-  const { dispatcher, service } = setup();
-
-  await service.recordInbound(inbound(), ackFor([], "m1"));
-  service.close();
-  await Bun.sleep(AFTER_WINDOW_MS);
-
-  expect(dispatcher.threads).toHaveLength(0);
-});
-
-it("dispatches at once when the unanswered limit is reached", async () => {
-  const { dispatcher, service } = setup({ debounceMs: 10_000, maxUnanswered: 3 });
-
-  for (const id of ["m1", "m2", "m3"]) {
-    await service.recordInbound(inbound({ messageId: id, text: id }), ackFor([], id));
-  }
-  await Bun.sleep(10);
-
-  expect(dispatcher.threads).toHaveLength(1);
-  expect(dispatcher.threads[0]?.messages).toHaveLength(3);
-});
-
-it("acknowledges messages only after their dispatch succeeds", async () => {
+it("acknowledges only after the dispatch resolves", async () => {
   const dispatcher = new RecordingThreadDispatcher();
   const release = dispatcher.hold();
-  const { service } = setup(OPTIONS, dispatcher);
+  const { service } = setup(dispatcher);
   const log: string[] = [];
 
-  await service.recordInbound(inbound({ messageId: "m1" }), ackFor(log, "m1"));
-  await Bun.sleep(AFTER_WINDOW_MS);
+  const pending = service.handle(inbound(), ackFor(log, "m1"));
+  await Bun.sleep(20);
   expect(log).toEqual([]);
 
   release();
-  await Bun.sleep(10);
+  await pending;
   expect(log).toEqual(["m1"]);
 });
 
-it("keeps messages unanswered when dispatch fails and retries after the window", async () => {
+it("leaves the message unacknowledged when dispatch fails, then answers it on redelivery", async () => {
   const dispatcher = new RecordingThreadDispatcher(1);
-  const { service } = setup(OPTIONS, dispatcher);
+  const { repository, service } = setup(dispatcher);
   const log: string[] = [];
 
-  await service.recordInbound(inbound({ messageId: "m1" }), ackFor(log, "m1"));
-  await Bun.sleep(AFTER_WINDOW_MS);
+  const failure = await service
+    .handle(inbound(), ackFor(log, "first"))
+    .catch((caught: unknown) => caught);
+  expect(failure).toEqual(new Error("dispatch failed"));
+  expect(log).toEqual([]);
+  expect(await repository.findChat("tenant-a", "chat-1")).toMatchObject([
+    { messageId: "msg-1", answered: false },
+  ]);
 
+  const outcome = await service.handle(inbound(), ackFor(log, "redelivery"));
+
+  expect(outcome).toBe("answered");
   expect(dispatcher.threads).toHaveLength(2);
-  expect(log).toEqual(["m1"]);
+  expect(log).toEqual(["redelivery"]);
+  expect(await repository.findChat("tenant-a", "chat-1")).toHaveLength(1);
 });
 
-it("acknowledges a redelivery of an answered message at once without dispatching again", async () => {
+it("acknowledges a redelivery of an answered message at once, without dispatching", async () => {
+  const { dispatcher, service } = setup();
+  const log: string[] = [];
+  await service.handle(inbound(), ackFor(log, "first"));
+
+  const outcome = await service.handle(inbound(), ackFor(log, "again"));
+
+  expect(outcome).toBe("already-answered");
+  expect(dispatcher.threads).toHaveLength(1);
+  expect(log).toEqual(["first", "again"]);
+});
+
+it("stores a message once when two copies arrive concurrently", async () => {
   const { repository, dispatcher, service } = setup();
   const log: string[] = [];
 
-  await service.recordInbound(inbound({ messageId: "m1" }), ackFor(log, "first"));
-  await Bun.sleep(AFTER_WINDOW_MS);
-  const outcome = await service.recordInbound(inbound({ messageId: "m1" }), ackFor(log, "again"));
-  await Bun.sleep(AFTER_WINDOW_MS);
+  const outcomes = await Promise.all([
+    service.handle(inbound(), ackFor(log, "first")),
+    service.handle(inbound(), ackFor(log, "second")),
+  ]);
 
-  expect(outcome).toBe("duplicate");
-  expect(log).toEqual(["first", "again"]);
+  expect(outcomes).toContain("answered");
+  expect(outcomes).toContain("in-progress");
+  expect(repository.appendCalls).toBe(2);
+  expect(await repository.findChat("tenant-a", "chat-1")).toHaveLength(1);
   expect(dispatcher.threads).toHaveLength(1);
-  expect(await repository.findMessages("tenant-a", "chat-1")).toHaveLength(1);
+  expect(log).toEqual(["first"]);
 });
 
-it("defers the acknowledgement of a redelivery until its pending original is answered", async () => {
-  const { dispatcher, service } = setup();
+it("does not acknowledge when the store fails, so the message is redelivered", async () => {
+  const { repository, dispatcher, service } = setup();
+  repository.failNextAppends(1);
   const log: string[] = [];
 
-  await service.recordInbound(inbound({ messageId: "m1" }), ackFor(log, "original"));
-  const outcome = await service.recordInbound(
-    inbound({ messageId: "m1" }),
-    ackFor(log, "redelivery"),
-  );
+  const failure = await service
+    .handle(inbound(), ackFor(log, "failed"))
+    .catch((caught: unknown) => caught);
 
-  expect(outcome).toBe("duplicate");
+  expect(failure).toEqual(new Error("append failed"));
   expect(log).toEqual([]);
-  await Bun.sleep(AFTER_WINDOW_MS);
-  expect(dispatcher.threads).toHaveLength(1);
-  expect(log).toHaveLength(2);
-  expect(log).toContain("original");
-  expect(log).toContain("redelivery");
+  expect(dispatcher.threads).toHaveLength(0);
+});
+
+it("keeps the chats of different tenants apart, even with the same chat id", async () => {
+  const { dispatcher, service } = setup();
+  const noAck = (): Promise<void> => Promise.resolve();
+
+  await service.handle(inbound({ tenantId: "tenant-a", text: "from A" }), noAck);
+  await service.handle(inbound({ tenantId: "tenant-b", text: "from B" }), noAck);
+
+  expect(dispatcher.threads.map((thread) => [thread.tenantId, thread.messages.length])).toEqual([
+    ["tenant-a", 1],
+    ["tenant-b", 1],
+  ]);
 });

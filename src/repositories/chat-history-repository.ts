@@ -1,14 +1,20 @@
-import type { ChatMessage } from "../domain/chat-history.ts";
+import type { ChatMessage } from "../domain/chat-message.ts";
+
+/** Result of an append that must not store a message twice. */
+export type AppendOutcome = "appended" | "exists";
 
 /**
- * Port for chat history storage. Implementations live in this folder
- * (MongoDB in production, in-memory in tests). Every call is scoped by tenant.
+ * Port for chat storage. MongoDB is the only state of the harness; the production
+ * adapter is not written yet. Every call is scoped by tenant.
  *
- * Messages are appended one by one, never re-saved as a whole thread.
+ * The adapter must make `appendIfAbsent` atomic (for example, a conditional update
+ * on `messages.messageId`), so two copies of a message never both get stored.
  */
 export interface ChatHistoryRepository {
-  /** Stored messages of one chat in arrival order. Empty when the chat has none. */
-  findMessages(tenantId: string, chatId: string): Promise<readonly ChatMessage[]>;
-  /** Persists one message. Called before the message enters memory. */
-  appendMessage(tenantId: string, chatId: string, message: ChatMessage): Promise<void>;
+  /** All stored messages of one chat, in any order. Empty when the chat has none. */
+  findChat(tenantId: string, chatId: string): Promise<readonly ChatMessage[]>;
+  /** Appends the message unless one with the same `messageId` is already stored in that chat. */
+  appendIfAbsent(tenantId: string, chatId: string, message: ChatMessage): Promise<AppendOutcome>;
+  /** Marks a stored message as answered. */
+  markAnswered(tenantId: string, chatId: string, messageId: string): Promise<void>;
 }
