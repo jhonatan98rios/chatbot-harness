@@ -1,0 +1,78 @@
+import type Anthropic from "@anthropic-ai/sdk";
+import type {
+  Inference,
+  InferenceRequest,
+  ThreadMessage,
+} from "../services/chat-message-service.ts";
+
+/** The part of the Anthropic SDK client this adapter uses. Injected, so tests need no network. */
+export interface MessagesApi {
+  create(params: Anthropic.MessageCreateParamsNonStreaming): Promise<{
+    readonly content: readonly { readonly type: string; readonly text?: string }[];
+  }>;
+}
+
+export interface AnthropicInferenceOptions {
+  readonly model: string;
+  readonly maxTokens: number;
+}
+
+/** Current date, weekday and time in the given time zone, e.g. "Saturday, 2026-12-19 14:32 (America/Sao_Paulo)". */
+function describeMoment(sentAt: number, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    weekday: "long",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(sentAt));
+  const get = (type: Intl.DateTimeFormatPartTypes): string =>
+    parts.find((part) => part.type === type)?.value ?? "";
+  return `${get("weekday")}, ${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")} (${timeZone})`;
+}
+
+/**
+ * Inference through the Anthropic Messages API (D2). The whole chat is sent on every call.
+ * The Messages API requires alternating turns, so consecutive entries of one role are joined.
+ */
+export class AnthropicInference implements Inference {
+  constructor(
+    private readonly api: MessagesApi,
+    private readonly options: AnthropicInferenceOptions,
+  ) {}
+
+  async generateReply(request: InferenceRequest): Promise<string> {
+    const response = await this.api.create({
+      model: this.options.model,
+      max_tokens: this.options.maxTokens,
+      system: `${request.systemPrompt}\nCurrent date and time: ${describeMoment(request.sentAt, request.timeZone)}.`,
+      messages: toTurns(request.messages),
+    });
+    const text = response.content
+      .flatMap((block) => (block.type === "text" && block.text !== undefined ? [block.text] : []))
+      .join("")
+      .trim();
+    if (text === "") {
+      throw new Error("Anthropic returned no text content");
+    }
+    return text;
+  }
+}
+
+/** Maps thread entries to API turns: `human` becomes `user`, and same-role neighbours are merged. */
+export function toTurns(messages: readonly ThreadMessage[]): Anthropic.MessageParam[] {
+  const turns: { role: "user" | "assistant"; text: string }[] = [];
+  for (const message of messages) {
+    const role = message.role === "human" ? "user" : "assistant";
+    const previous = turns.at(-1);
+    if (previous?.role === role) {
+      previous.text = `${previous.text}\n\n${message.text}`;
+    } else {
+      turns.push({ role, text: message.text });
+    }
+  }
+  return turns.map((turn) => ({ role: turn.role, content: turn.text }));
+}

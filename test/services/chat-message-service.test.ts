@@ -1,8 +1,12 @@
 import { expect, it } from "bun:test";
 import type { InboundMessage } from "../../src/domain/inbound-message.ts";
+import { InMemoryChatHistoryRepository } from "../../src/repositories/in-memory-chat-history-repository.ts";
 import { ChatMessageService, type Acknowledge } from "../../src/services/chat-message-service.ts";
-import { RecordingThreadDispatcher } from "../support/recording-thread-dispatcher.ts";
-import { InMemoryChatHistoryRepository } from "../support/in-memory-chat-history-repository.ts";
+import { failureOf } from "../support/failure-of.ts";
+import { FakeInference } from "../support/fake-inference.ts";
+import { RecordingReplySender } from "../support/recording-reply-sender.ts";
+
+const noAck: Acknowledge = () => Promise.resolve();
 
 function inbound(overrides: Partial<InboundMessage> = {}): InboundMessage {
   return {
@@ -15,158 +19,231 @@ function inbound(overrides: Partial<InboundMessage> = {}): InboundMessage {
   };
 }
 
-/** Records the label into `log` when the message is acknowledged. */
-function ackFor(log: string[], label: string): Acknowledge {
-  return () => {
-    log.push(label);
-    return Promise.resolve();
-  };
-}
-
-function setup(dispatcher = new RecordingThreadDispatcher()): {
+function setup(
+  inference = new FakeInference("answer"),
+  sender = new RecordingReplySender(),
+): {
   repository: InMemoryChatHistoryRepository;
-  dispatcher: RecordingThreadDispatcher;
+  inference: FakeInference;
+  sender: RecordingReplySender;
   service: ChatMessageService;
 } {
   const repository = new InMemoryChatHistoryRepository();
-  return { repository, dispatcher, service: new ChatMessageService(repository, dispatcher) };
+  const service = new ChatMessageService(repository, inference, sender, () => 1_700_000_005_000);
+  return { repository, inference, sender, service };
 }
 
-it("stores, dispatches, marks answered and acknowledges one message", async () => {
-  const { repository, dispatcher, service } = setup();
+it("creates the chat, calls inference, stores the reply, sends it and acknowledges", async () => {
+  const { repository, inference, sender, service } = setup();
   const log: string[] = [];
 
-  const outcome = await service.handle(inbound(), ackFor(log, "m1"));
+  const outcome = await service.handle(inbound(), () => {
+    log.push("ack");
+    return Promise.resolve();
+  });
 
   expect(outcome).toBe("answered");
-  expect(dispatcher.threads).toHaveLength(1);
-  expect(dispatcher.threads[0]?.messages.map((message) => message.text)).toEqual(["hello"]);
+  expect(inference.requests[0]?.messages).toEqual([{ role: "human", text: "hello" }]);
+  expect(inference.requests[0]?.systemPrompt).not.toBe("");
+  expect(sender.sent).toEqual([
+    { tenantId: "tenant-a", chatId: "chat-1", replyTo: "msg-1", text: "answer" },
+  ]);
   expect(await repository.findChat("tenant-a", "chat-1")).toEqual([
+    { role: "human", messageId: "msg-1", text: "hello", receivedAt: 1_700_000_000_000 },
     {
-      messageId: "msg-1",
-      role: "human",
-      text: "hello",
-      receivedAt: 1_700_000_000_000,
-      answered: true,
+      role: "assistant",
+      replyTo: "msg-1",
+      text: "answer",
+      receivedAt: 1_700_000_005_000,
+      delivery: "sent",
     },
   ]);
-  expect(log).toEqual(["m1"]);
+  expect(log).toEqual(["ack"]);
 });
 
-it("dispatches the chat sorted by the Lambda timestamp, not by arrival order", async () => {
-  const { dispatcher, service } = setup();
-  const noAck = (): Promise<void> => Promise.resolve();
+it("sends the whole chat sorted by the Lambda timestamp, not by arrival order", async () => {
+  const { inference, service } = setup();
 
   await service.handle(inbound({ messageId: "late", receivedAt: 3_000, text: "c" }), noAck);
   await service.handle(inbound({ messageId: "early", receivedAt: 1_000, text: "a" }), noAck);
 
-  const thread = dispatcher.threads[1];
-  expect(thread?.messages.map((message) => message.text)).toEqual(["a", "c"]);
+  expect(inference.requests[1]?.messages).toEqual([
+    { role: "human", text: "a" },
+    { role: "human", text: "c" },
+    { role: "assistant", text: "answer" },
+  ]);
 });
 
-it("sends the earlier answered messages of the chat with the new one", async () => {
-  const { repository, dispatcher, service } = setup();
-  const noAck = (): Promise<void> => Promise.resolve();
+it("includes earlier replies in the context of the next message", async () => {
+  const { inference, service } = setup();
   await service.handle(inbound({ messageId: "m1", text: "first" }), noAck);
 
-  await service.handle(inbound({ messageId: "m2", text: "second" }), noAck);
+  await service.handle(
+    inbound({ messageId: "m2", text: "second", receivedAt: 1_700_000_006_000 }),
+    noAck,
+  );
 
-  expect(dispatcher.threads[1]?.messages.map((message) => message.text)).toEqual([
-    "first",
-    "second",
+  expect(inference.requests[1]?.messages).toEqual([
+    { role: "human", text: "first" },
+    { role: "assistant", text: "answer" },
+    { role: "human", text: "second" },
   ]);
-  expect(await repository.findChat("tenant-a", "chat-1")).toHaveLength(2);
 });
 
-it("acknowledges only after the dispatch resolves", async () => {
-  const dispatcher = new RecordingThreadDispatcher();
-  const release = dispatcher.hold();
-  const { service } = setup(dispatcher);
+it("answers a redelivered answered message without calling inference or sending again", async () => {
+  const { inference, sender, service } = setup();
+  await service.handle(inbound(), noAck);
   const log: string[] = [];
 
-  const pending = service.handle(inbound(), ackFor(log, "m1"));
-  await Bun.sleep(20);
-  expect(log).toEqual([]);
-
-  release();
-  await pending;
-  expect(log).toEqual(["m1"]);
-});
-
-it("leaves the message unacknowledged when dispatch fails, then answers it on redelivery", async () => {
-  const dispatcher = new RecordingThreadDispatcher(1);
-  const { repository, service } = setup(dispatcher);
-  const log: string[] = [];
-
-  const failure = await service
-    .handle(inbound(), ackFor(log, "first"))
-    .catch((caught: unknown) => caught);
-  expect(failure).toEqual(new Error("dispatch failed"));
-  expect(log).toEqual([]);
-  expect(await repository.findChat("tenant-a", "chat-1")).toMatchObject([
-    { messageId: "msg-1", answered: false },
-  ]);
-
-  const outcome = await service.handle(inbound(), ackFor(log, "redelivery"));
-
-  expect(outcome).toBe("answered");
-  expect(dispatcher.threads).toHaveLength(2);
-  expect(log).toEqual(["redelivery"]);
-  expect(await repository.findChat("tenant-a", "chat-1")).toHaveLength(1);
-});
-
-it("acknowledges a redelivery of an answered message at once, without dispatching", async () => {
-  const { dispatcher, service } = setup();
-  const log: string[] = [];
-  await service.handle(inbound(), ackFor(log, "first"));
-
-  const outcome = await service.handle(inbound(), ackFor(log, "again"));
+  const outcome = await service.handle(inbound(), () => {
+    log.push("ack");
+    return Promise.resolve();
+  });
 
   expect(outcome).toBe("already-answered");
-  expect(dispatcher.threads).toHaveLength(1);
-  expect(log).toEqual(["first", "again"]);
+  expect(inference.requests).toHaveLength(1);
+  expect(sender.sent).toHaveLength(1);
+  expect(log).toEqual(["ack"]);
 });
 
-it("stores a message once when two copies arrive concurrently", async () => {
-  const { repository, dispatcher, service } = setup();
-  const log: string[] = [];
+it("keeps the chat of each tenant apart", async () => {
+  const { repository, service } = setup();
+  await service.handle(inbound({ tenantId: "tenant-a" }), noAck);
 
-  const outcomes = await Promise.all([
-    service.handle(inbound(), ackFor(log, "first")),
-    service.handle(inbound(), ackFor(log, "second")),
-  ]);
+  await service.handle(inbound({ tenantId: "tenant-b", messageId: "msg-1" }), noAck);
 
-  expect(outcomes).toContain("answered");
-  expect(outcomes).toContain("in-progress");
-  expect(repository.appendCalls).toBe(2);
-  expect(await repository.findChat("tenant-a", "chat-1")).toHaveLength(1);
-  expect(dispatcher.threads).toHaveLength(1);
-  expect(log).toEqual(["first"]);
+  expect(await repository.findChat("tenant-a", "chat-1")).toHaveLength(2);
+  expect(await repository.findChat("tenant-b", "chat-1")).toHaveLength(2);
 });
 
-it("does not acknowledge when the store fails, so the message is redelivered", async () => {
-  const { repository, dispatcher, service } = setup();
-  repository.failNextAppends(1);
+it("does not call inference again when a pending reply is stored, and sends its stored text", async () => {
+  const { repository, inference, sender, service } = setup();
+  await repository.appendHumanIfAbsent("tenant-a", "chat-1", {
+    role: "human",
+    messageId: "msg-1",
+    text: "hello",
+    receivedAt: 1_700_000_000_000,
+  });
+  await repository.appendReplyIfAbsent("tenant-a", "chat-1", {
+    role: "assistant",
+    replyTo: "msg-1",
+    text: "stored",
+    receivedAt: 1,
+    delivery: "pending",
+  });
+
+  const outcome = await service.handle(inbound(), noAck);
+
+  expect(outcome).toBe("answered");
+  expect(inference.requests).toHaveLength(0);
+  expect(sender.sent.map((reply) => reply.text)).toEqual(["stored"]);
+});
+
+it("marks a reply stuck in sending as unconfirmed and never sends it again", async () => {
+  const { repository, inference, sender, service } = setup();
+  await repository.appendHumanIfAbsent("tenant-a", "chat-1", {
+    role: "human",
+    messageId: "msg-1",
+    text: "hello",
+    receivedAt: 1,
+  });
+  await repository.appendReplyIfAbsent("tenant-a", "chat-1", {
+    role: "assistant",
+    replyTo: "msg-1",
+    text: "stored",
+    receivedAt: 1,
+    delivery: "sending",
+  });
   const log: string[] = [];
 
-  const failure = await service
-    .handle(inbound(), ackFor(log, "failed"))
-    .catch((caught: unknown) => caught);
+  const outcome = await service.handle(inbound(), () => {
+    log.push("ack");
+    return Promise.resolve();
+  });
 
-  expect(failure).toEqual(new Error("append failed"));
+  expect(outcome).toBe("unconfirmed");
+  expect(sender.sent).toHaveLength(0);
+  expect(inference.requests).toHaveLength(0);
+  expect((await repository.findChat("tenant-a", "chat-1"))[1]).toMatchObject({
+    delivery: "unconfirmed",
+  });
+  expect(log).toEqual(["ack"]);
+});
+
+it("leaves the message unacknowledged when the send fails, then marks it unconfirmed on redelivery", async () => {
+  const { repository, inference, sender, service } = setup(
+    new FakeInference("answer"),
+    new RecordingReplySender(1),
+  );
+  const log: string[] = [];
+  const ack: Acknowledge = () => {
+    log.push("ack");
+    return Promise.resolve();
+  };
+
+  const error = await failureOf(service.handle(inbound(), ack));
+  expect(error instanceof Error ? error.message : "").toBe("send failed");
   expect(log).toEqual([]);
-  expect(dispatcher.threads).toHaveLength(0);
+  expect((await repository.findChat("tenant-a", "chat-1"))[1]).toMatchObject({
+    delivery: "sending",
+  });
+
+  expect(await service.handle(inbound(), ack)).toBe("unconfirmed");
+  expect(inference.requests).toHaveLength(1);
+  expect(sender.sent).toHaveLength(0);
+  expect(log).toEqual(["ack"]);
 });
 
-it("keeps the chats of different tenants apart, even with the same chat id", async () => {
-  const { dispatcher, service } = setup();
-  const noAck = (): Promise<void> => Promise.resolve();
+it("stops without answering when inference fails, so the message is redelivered", async () => {
+  const { repository, sender, service } = setup(new FakeInference("x", 1));
+  const log: string[] = [];
 
-  await service.handle(inbound({ tenantId: "tenant-a", text: "from A" }), noAck);
-  await service.handle(inbound({ tenantId: "tenant-b", text: "from B" }), noAck);
+  const error = await failureOf(
+    service.handle(inbound(), () => {
+      log.push("ack");
+      return Promise.resolve();
+    }),
+  );
 
-  expect(dispatcher.threads.map((thread) => [thread.tenantId, thread.messages.length])).toEqual([
-    ["tenant-a", 1],
-    ["tenant-b", 1],
-  ]);
+  expect(error instanceof Error ? error.message : "").toBe("inference failed");
+  expect(sender.sent).toHaveLength(0);
+  expect(log).toEqual([]);
+  expect(await repository.findChat("tenant-a", "chat-1")).toHaveLength(1);
+});
+
+it("reports in-progress and stores nothing when another copy wins the human append", async () => {
+  const { repository, inference, service } = setup();
+  const original = repository.appendHumanIfAbsent.bind(repository);
+  repository.appendHumanIfAbsent = async (tenantId, chatId, entry) => {
+    await original(tenantId, chatId, entry);
+    return "exists";
+  };
+
+  expect(await service.handle(inbound(), noAck)).toBe("in-progress");
+  expect(inference.requests).toHaveLength(0);
+});
+
+it("reports in-progress when another copy already stored the reply", async () => {
+  const { repository, service } = setup();
+  const original = repository.appendReplyIfAbsent.bind(repository);
+  repository.appendReplyIfAbsent = async (tenantId, chatId, entry) => {
+    await original(tenantId, chatId, { ...entry, text: "first" });
+    return "exists";
+  };
+
+  expect(await service.handle(inbound(), noAck)).toBe("in-progress");
+});
+
+it("reports in-progress when another copy claims the send first", async () => {
+  const { repository, sender, service } = setup();
+  const original = repository.moveDelivery.bind(repository);
+  repository.moveDelivery = (ref, from, to) => {
+    if (from === "pending") {
+      return Promise.resolve(false);
+    }
+    return original(ref, from, to);
+  };
+
+  expect(await service.handle(inbound(), noAck)).toBe("in-progress");
+  expect(sender.sent).toHaveLength(0);
 });

@@ -1,0 +1,111 @@
+import { describe, expect, it } from "bun:test";
+import {
+  AnthropicInference,
+  toTurns,
+  type MessagesApi,
+} from "../../src/infra/anthropic-inference.ts";
+import { failureOf } from "../support/failure-of.ts";
+
+interface Block {
+  readonly type: string;
+  readonly text?: string;
+}
+
+/** Records the params of each call and answers with `content`. */
+class FakeMessagesApi implements MessagesApi {
+  readonly calls: unknown[] = [];
+  constructor(private readonly content: readonly Block[]) {}
+
+  create(params: unknown): Promise<{ readonly content: readonly Block[] }> {
+    this.calls.push(params);
+    return Promise.resolve({ content: this.content });
+  }
+}
+
+/** 2026-12-19 17:32 UTC, which is Saturday 14:32 in São Paulo (UTC-3). */
+const SENT_AT = Date.UTC(2026, 11, 19, 17, 32);
+
+const THREAD = [
+  { role: "human", text: "oi" },
+  { role: "assistant", text: "tudo bem?" },
+  { role: "human", text: "sim" },
+] as const;
+
+const EXPECTED_CALL = {
+  model: "claude-haiku-5-5",
+  max_tokens: 64,
+  system: "sys\nCurrent date and time: Saturday, 2026-12-19 14:32 (America/Sao_Paulo).",
+  messages: [
+    { role: "user", content: "oi" },
+    { role: "assistant", content: "tudo bem?" },
+    { role: "user", content: "sim" },
+  ],
+};
+
+describe("AnthropicInference", () => {
+  it("sends system prompt, model, token limit and turns, and returns trimmed text", async () => {
+    const api = new FakeMessagesApi([{ type: "text", text: " Olá! " }]);
+    const inference = new AnthropicInference(api, { model: "claude-haiku-5-5", maxTokens: 64 });
+
+    const reply = await inference.generateReply({
+      systemPrompt: "sys",
+      sentAt: SENT_AT,
+      timeZone: "America/Sao_Paulo",
+      messages: THREAD,
+    });
+
+    expect(reply).toBe("Olá!");
+    expect(api.calls).toEqual([EXPECTED_CALL]);
+  });
+
+  it("ignores non-text blocks and joins text blocks", async () => {
+    const api = new FakeMessagesApi([
+      { type: "thinking" },
+      { type: "text", text: "a" },
+      { type: "text", text: "b" },
+    ]);
+    const inference = new AnthropicInference(api, { model: "m", maxTokens: 1 });
+
+    expect(
+      await inference.generateReply({
+        systemPrompt: "s",
+        sentAt: SENT_AT,
+        timeZone: "America/Sao_Paulo",
+        messages: [],
+      }),
+    ).toBe("ab");
+  });
+
+  it("rejects when the response has no text", async () => {
+    const inference = new AnthropicInference(new FakeMessagesApi([{ type: "thinking" }]), {
+      model: "m",
+      maxTokens: 1,
+    });
+
+    const error = await failureOf(
+      inference.generateReply({
+        systemPrompt: "s",
+        sentAt: SENT_AT,
+        timeZone: "America/Sao_Paulo",
+        messages: [],
+      }),
+    );
+
+    expect(error instanceof Error ? error.message : "").toBe("Anthropic returned no text content");
+  });
+});
+
+describe("toTurns", () => {
+  it("joins consecutive entries of the same role", () => {
+    expect(
+      toTurns([
+        { role: "human", text: "a" },
+        { role: "human", text: "b" },
+        { role: "assistant", text: "c" },
+      ]),
+    ).toEqual([
+      { role: "user", content: "a\n\nb" },
+      { role: "assistant", content: "c" },
+    ]);
+  });
+});

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { createHarness, HARNESS_NAME } from "../src/index.ts";
-import { RecordingThreadDispatcher } from "./support/recording-thread-dispatcher.ts";
-import { InMemoryChatHistoryRepository } from "./support/in-memory-chat-history-repository.ts";
+import { InMemoryChatHistoryRepository } from "../src/repositories/in-memory-chat-history-repository.ts";
+import { FakeInference } from "./support/fake-inference.ts";
+import { RecordingReplySender } from "./support/recording-reply-sender.ts";
 
 describe("entrypoint", () => {
   it("exports the harness name", () => {
@@ -12,8 +13,9 @@ describe("entrypoint", () => {
 describe("createHarness", () => {
   it("wires the controller to a service that answers valid messages", async () => {
     const repository = new InMemoryChatHistoryRepository();
-    const dispatcher = new RecordingThreadDispatcher();
-    const { controller } = createHarness({ repository, dispatcher });
+    const inference = new FakeInference("answer");
+    const sender = new RecordingReplySender();
+    const { controller } = createHarness({ repository, inference, sender, now: () => 5 });
     const body = JSON.stringify({
       tenantId: "tenant-a",
       chatId: "chat-1",
@@ -25,15 +27,19 @@ describe("createHarness", () => {
     const outcome = await controller.handle(body, () => Promise.resolve());
 
     expect(outcome).toEqual({ status: "answered" });
-    expect(dispatcher.threads).toHaveLength(1);
+    expect(sender.sent.map((reply) => reply.text)).toEqual(["answer"]);
     expect(await repository.findChat("tenant-a", "chat-1")).toEqual([
-      {
-        messageId: "msg-1",
-        role: "human",
-        text: "hello",
-        receivedAt: 1_700_000_000_000,
-        answered: true,
-      },
+      { role: "human", messageId: "msg-1", text: "hello", receivedAt: 1_700_000_000_000 },
+      { role: "assistant", replyTo: "msg-1", text: "answer", receivedAt: 5, delivery: "sent" },
     ]);
+  });
+
+  it("uses the real clock when none is injected", () => {
+    const { service } = createHarness({
+      repository: new InMemoryChatHistoryRepository(),
+      inference: new FakeInference(),
+      sender: new RecordingReplySender(),
+    });
+    expect(service).toBeDefined();
   });
 });

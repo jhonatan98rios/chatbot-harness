@@ -1,8 +1,9 @@
 import { describe, expect, it } from "bun:test";
 import { SqsMessageController } from "../../src/controllers/sqs-message-controller.ts";
+import { InMemoryChatHistoryRepository } from "../../src/repositories/in-memory-chat-history-repository.ts";
 import { ChatMessageService } from "../../src/services/chat-message-service.ts";
-import { RecordingThreadDispatcher } from "../support/recording-thread-dispatcher.ts";
-import { InMemoryChatHistoryRepository } from "../support/in-memory-chat-history-repository.ts";
+import { FakeInference } from "../support/fake-inference.ts";
+import { RecordingReplySender } from "../support/recording-reply-sender.ts";
 
 const validBody = JSON.stringify({
   tenantId: "tenant-a",
@@ -14,13 +15,18 @@ const validBody = JSON.stringify({
 
 function setup(): {
   repository: InMemoryChatHistoryRepository;
-  dispatcher: RecordingThreadDispatcher;
+  inference: FakeInference;
   controller: SqsMessageController;
 } {
   const repository = new InMemoryChatHistoryRepository();
-  const dispatcher = new RecordingThreadDispatcher();
-  const service = new ChatMessageService(repository, dispatcher);
-  return { repository, dispatcher, controller: new SqsMessageController(service) };
+  const inference = new FakeInference("answer");
+  const service = new ChatMessageService(
+    repository,
+    inference,
+    new RecordingReplySender(),
+    () => 0,
+  );
+  return { repository, inference, controller: new SqsMessageController(service) };
 }
 
 const noAck = (): Promise<void> => Promise.resolve();
@@ -33,27 +39,27 @@ describe("SqsMessageController", () => {
 
     expect(outcome).toEqual({ status: "answered" });
     const stored = await repository.findChat("tenant-a", "chat-1");
-    expect(stored.map((message) => message.text)).toEqual(["hello"]);
+    expect(stored.map((entry) => entry.text)).toEqual(["hello", "answer"]);
   });
 
-  it("reports a redelivered answered message as already-answered, without a second reply", async () => {
-    const { dispatcher, controller } = setup();
+  it("reports a redelivered answered message as already-answered, without a second inference call", async () => {
+    const { inference, controller } = setup();
     await controller.handle(validBody, noAck);
 
     const outcome = await controller.handle(validBody, noAck);
 
     expect(outcome).toEqual({ status: "already-answered" });
-    expect(dispatcher.threads).toHaveLength(1);
+    expect(inference.requests).toHaveLength(1);
   });
 
   it("rejects a body that is not JSON and stores nothing", async () => {
-    const { repository, dispatcher, controller } = setup();
+    const { repository, inference, controller } = setup();
 
     const outcome = await controller.handle("{not json", noAck);
 
     expect(outcome).toEqual({ status: "rejected", issues: ["body: not valid JSON"] });
     expect(await repository.findChat("tenant-a", "chat-1")).toEqual([]);
-    expect(dispatcher.threads).toHaveLength(0);
+    expect(inference.requests).toHaveLength(0);
   });
 
   it("rejects valid JSON that breaks the contract and stores nothing", async () => {
