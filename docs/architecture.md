@@ -1,84 +1,98 @@
 # Architecture — Bun Harness
 
-Status: initial draft. Decisions and open items are in [decisions.md](decisions.md). The Rust legacy is in `../harness/` and serves only as reference.
+Status: draft. Decisions and open items are in [decisions.md](decisions.md). The Rust legacy is in `../harness/` and serves only as reference.
 
 ## 1. Flow
 
 ```
-WhatsApp → Lambda → SQS FIFO (one queue per tenant) → Bun Harness → Haiku (Anthropic API)
-                                                              ↓
-                                                    WhatsApp API (reply)
+WhatsApp → Lambda → SQS FIFO (one queue per tenant, group = chatId) → Bun Harness → Haiku (Anthropic API)
+                                                                              ↓
+                                                                    WhatsApp Cloud API (reply)
 ```
 
-- **Lambda:** receives the WhatsApp webhook, identifies tenant and chat, and publishes to the tenant's queue.
-- **SQS FIFO:** one queue per tenant. Ordering and redelivery come from SQS.
-- **Harness:** reads the queue, builds the payload, calls Haiku, and sends the reply through the WhatsApp API.
+- **Lambda** (outside this repo): receives the WhatsApp webhook, identifies tenant and chat, stamps the message with its timestamp, and publishes to the tenant's queue with `MessageGroupId = chatId`.
+- **SQS FIFO:** one queue per tenant. One message per chat is in flight at a time (D41). A message is deleted only when its reply is final (D25). Invalid messages go to a dead-letter queue (D29). Redeliveries are capped (D30).
+- **Harness:** stateless. Per message it reads the chat from MongoDB, stores the human entry, calls Haiku with the whole thread when no reply exists yet, stores the reply, sends it, records the delivery state, and deletes the SQS message (D39).
 
-## 2. In-memory queues
+## 2. Handling one message
 
-- Each tenant has an in-memory queue, fed from SQS.
-- The harness only pulls messages from SQS if the tenant buffer has space. Without this limit, messages stay invisible and the `VisibilityTimeout` expires, causing duplicates.
-- `MessageGroupId = chatId`: FIFO already serializes messages of the same chat (one in flight per group). No extra ordering logic is needed.
-- No fair queue. All tenant queues compete for the same global inference limit.
+Let `M` be the inbound message, with `messageId` as its key.
 
-## 3. Inference concurrency
+1. The poller receives one SQS message. _Not built yet._
+2. The controller decodes and validates the body with zod. Invalid input goes to the dead-letter queue (D29).
+3. The service reads the chat document by `(tenantId, chatId)`.
+4. **Reply exists** (an assistant entry with `replyTo = M.messageId`):
+   - `delivery` is `sent`, `unconfirmed`, or `rejected`: acknowledge, done.
+   - `delivery` is `sending`: set it to `unconfirmed` (conditional), acknowledge. Do not send (D46).
+   - `delivery` is `pending`: go to step 7 with the stored text. Haiku is not called (D45).
+5. **No reply yet.** Append the human entry for `M` if absent (conditional, D42). If another copy is being stored, stop without acknowledging.
+6. Build the thread: all entries of the chat, including `M`, sorted by `receivedAt` (D31). Call Haiku (D2). On failure, stop without acknowledging (D44). Store the assistant entry with `replyTo = M.messageId`, `delivery = pending`, as a conditional write. If it already exists, another handler won: stop without acknowledging.
+7. Set `delivery = sending` (conditional from `pending`). Send through the WhatsApp Cloud API. Map the response (D49):
+   - 2xx: set `sent`, acknowledge.
+   - 429: set `pending`, do not acknowledge, redelivery.
+   - other 4xx: set `rejected`, acknowledge, alert.
+   - 5xx, timeout, or network error after the request was sent: set `unconfirmed`, acknowledge, alert.
 
-- A global limit on simultaneous calls to Haiku (`MAX_CONCURRENT_INFERENCES`), implemented as a semaphore.
-- The semaphore limits API calls, not local resources. There is no `/props`, no slots, and no degraded mode.
-- API rate limit (HTTP 429) and transient errors: retry with backoff. The exact handling is in D16 and still open.
+Failure in storage before step 7 leaves the message unacknowledged: it is redelivered and resumes from the stored state. Failure to write `sent` after a 2xx leaves `sending`; the redelivery marks it `unconfirmed` and does not resend. The reply was in fact sent, so the state is conservative but no duplicate occurs.
 
-## 3a. Code layout
+## 3. Ordering and concurrency
+
+- Messages of one chat are handled one at a time, because the FIFO group is the chat (D41).
+- Messages of different chats and tenants are handled independently. A global limit on simultaneous Haiku calls (`MAX_CONCURRENT_INFERENCES`) is a semaphore. It limits API calls, not local resources.
+- The thread is sorted by `receivedAt`, not by read or write order (D31).
+- Several harness processes may run (D37). No process holds chat state.
+- The visibility timeout is longer than the worst-case handling time (D48). A redelivery while the first copy is still running would otherwise mark the reply `unconfirmed` by mistake.
+
+## 4. Statelessness
+
+- Between messages, the process holds no chat, no dedupe set, no cache, and no unanswered list (D39).
+- Business Context is read per message (D9).
+- Connection pools (MongoDB, Anthropic, AWS, WhatsApp) are the only long-lived objects.
+
+## 5. Storage model
+
+One MongoDB document per chat (D33):
 
 ```
-src/
-  domain/        entities and value types (ChatHistory, InboundMessage). No imports from other layers.
-  dtos/          edge validation with zod. Turns untrusted input into domain types.
-  repositories/  port (interface) for storage, plus adapters: in-memory today, Mongo goes here. Depends on domain only.
-  services/      business logic. Receives its dependencies in the constructor.
-  controllers/   entry point of each input (SQS body today). Decodes, validates, calls a service.
-test/
-  support/       test doubles (recording dispatcher, etc.). Adapters used in production code live in src/.
+chats: {
+  tenantId, chatId,
+  entries: [
+    { role: "human", messageId, text, receivedAt },
+    { role: "assistant", replyTo: messageId, text, receivedAt, delivery: "pending" | "sending" | "sent" | "unconfirmed" | "rejected" }
+  ],
+  lastUpdatedAt
+}
+tenants: { tenantId, businessContext }
 ```
 
-- Dependencies point inward. `dependency-cruiser` enforces it (`docs/quality.md`).
-- The SQS poller (AWS SDK) is not written yet. It will call the controller with each message body.
-- Chat history is a mutable entity, mutated only by the owning service before `save` (D20).
+- Human append: conditional on no human entry with the same `messageId` (D42).
+- Reply creation: conditional on no assistant entry with the same `replyTo` (D46). This is the key of the reply.
+- Delivery transitions: conditional updates on one assistant entry, from the expected state (D46).
+- Compaction: whole-document replacement (section 8). No versions.
+- Every query and update includes `tenantId`.
 
-## 4. Chats and cache
+## 6. Payload
 
-- Maximum of `MAX_CHATS_PER_TENANT` (20) active chats in memory per tenant. Global byte limit: `MAX_CACHE_BYTES`.
-- Immutable snapshot per chat. Updates create a new complete version.
-- When a limit is exceeded, remove the chat with the oldest `last_updated_at`, whole. A `processing` chat is not protected.
-- Eviction only removes the chat from memory. It deletes nothing from MongoDB. When a new message arrives, the chat is reloaded.
-- `last_updated_at` (drives eviction) is separate from `last_persisted_at` (persistence confirmation).
+Order: system prompt + tenant Business Context + whole thread sorted by `receivedAt` (D31). Assistant entries are sent as assistant turns.
 
-## 5. Payload
-
-Order: system prompt + tenant Business Context + chat snapshot + current message.
-
-Token budget: `context_window - system_prompt - business_context - message - reserved_output - margin`. Exact Haiku window values are not defined here yet.
-
-## 6. Persistence
-
-- MongoDB stores versioned snapshots and Business Context per tenant.
-- Writes use CAS: `update where {tenant_id, chat_id, version: previous}`. Zero updated documents means the version is stale: reload, do not overwrite.
-- Without Mongo, the harness runs, but eviction loses history. See D13.
+Token budget: `context_window - system_prompt - business_context - thread - reserved_output - margin`. Exact Haiku window values are not defined here yet.
 
 ## 7. Business Context
 
-- One per tenant, loaded once and kept in cache.
-- Never copied into chat snapshots and never compacted.
-- An update creates a new version; chats are not recompacted because of it.
+- One per tenant, in its own MongoDB document. Read for each message (D9).
+- Never copied into chat documents and never compacted.
+- An update takes effect on the next message.
 
 ## 8. Compaction
 
-- Triggered by soft cap and hard cap, per chat (`SOFT_CAP_BYTES`, `HARD_CAP_BYTES`).
-- Accepted only if the new snapshot is strictly smaller by the project's metric.
-- Strategy (LLM or truncation) is open: see D14.
+- A separate module (D26), not part of message handling.
+- Runs on a whole chat. The compacted thread replaces the chat document as a whole (D20, D33).
+- Accepted only if the new thread is strictly smaller by the project's metric.
+- Strategy (D14), trigger (D35), and document size handling (D47) are open.
 
 ## 9. Media
 
-Out of initial scope. When it enters: S3 references in the snapshot, binaries downloaded only for inference, with concurrency and size limits.
+Out of initial scope. When it enters: S3 references in the chat, binaries downloaded only for inference, with concurrency and size limits.
 
 ## 10. Observability
 
@@ -86,19 +100,36 @@ Prometheus metrics at `GET /metrics` (`METRICS_PORT`, default 8081). A bind fail
 
 Initial suggestion (to be confirmed):
 
-| Metric                                    | Type      | Labels                       |
-| ----------------------------------------- | --------- | ---------------------------- |
-| `inference_requests_total`                | counter   | `result`                     |
-| `inference_request_duration_seconds`      | histogram | —                            |
-| `inference_in_flight`                     | gauge     | —                            |
-| `tenant_queue_depth`                      | gauge     | `tenant_id`                  |
-| `chat_cache_entries` / `chat_cache_bytes` | gauge     | `tenant_id`                  |
-| `chat_cache_evictions_total`              | counter   | `tenant_id`, `reason`        |
-| `chat_compaction_total`                   | counter   | `tenant_id`, `result`        |
-| `tenant_daily_usage`                      | gauge     | `tenant_id` (depends on D12) |
+| Metric                               | Type      | Labels                       |
+| ------------------------------------ | --------- | ---------------------------- |
+| `inference_requests_total`           | counter   | `result`                     |
+| `inference_request_duration_seconds` | histogram | —                            |
+| `inference_in_flight`                | gauge     | —                            |
+| `messages_handled_total`             | counter   | `tenant_id`, `outcome`       |
+| `replies_by_delivery_total`          | counter   | `tenant_id`, `delivery`      |
+| `chat_compaction_total`              | counter   | `tenant_id`, `result`        |
+| `tenant_daily_usage`                 | gauge     | `tenant_id` (depends on D12) |
 
-Never use message content as a label.
+`unconfirmed`, `rejected`, and dead-letter queue depth are alerted. Never use message content as a label.
 
-## 11. Configuration
+## 11. Code layout
 
-See `.env.example`. Defaults aligned with the decisions: 20 chats per tenant, `MAX_CONCURRENT_INFERENCES=4`.
+```
+src/
+  domain/        entities and value types (ChatMessage, InboundMessage). No imports from other layers.
+  dtos/          edge validation with zod. Turns untrusted input into domain types.
+  repositories/  storage port (ChatHistoryRepository). MongoDB adapter goes here. Depends on domain only.
+  services/      message handling (ChatMessageService) and the ThreadDispatcher port. Dependencies come from the constructor.
+  controllers/   entry point of each input (SQS body today). Decodes, validates, calls a service.
+  index.ts       composition root. Starts nothing.
+test/
+  support/       test doubles (in-memory repository, recording dispatcher). Production adapters live in src/.
+```
+
+- Dependencies point inward. `dependency-cruiser` enforces it (`docs/quality.md`).
+- The current `ChatMessageService` implements the pre-D45/D46 flow (no stored replies, no delivery states). It must be rewritten to section 2 before any adapter is connected.
+- The SQS poller, the Haiku and WhatsApp adapters, and the MongoDB adapter are not written yet.
+
+## 12. Configuration
+
+See `.env.example`. `MAX_CONCURRENT_INFERENCES=4` is the default. `MONGO_URI` is required (D13). Timeouts and the visibility timeout (D48) are set with the clients.

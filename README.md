@@ -1,8 +1,92 @@
 # Bun Harness
 
-Chat harness of the chatbot in Bun + TypeScript. Port of `../harness/` (Rust), which stays as reference.
+Chat harness of the WhatsApp chatbot, in Bun + TypeScript. It receives inbound messages from SQS, reads the chat from MongoDB, answers each message with Claude Haiku, and replies through the WhatsApp API. It is stateless: nothing stays in process memory after a message is handled. It is a port of `../harness/` (Rust), which stays as reference.
 
-Decisions: [docs/decisions.md](docs/decisions.md). Architecture: [docs/architecture.md](docs/architecture.md).
+Decisions: [docs/decisions.md](docs/decisions.md). Architecture: [docs/architecture.md](docs/architecture.md). Quality gate: [docs/quality.md](docs/quality.md).
+
+**Status:** work in progress. The message handling service, deduplication logic, and controller are written and tested against an in-memory test double. The SQS poller, MongoDB adapter, Haiku and WhatsApp adapters, compaction, and metrics are not built. See [Status](#status).
+
+## Architecture
+
+### System flow
+
+```
+WhatsApp → Lambda → SQS FIFO (one queue per tenant, group = chat) → Bun Harness → Anthropic API (Haiku)
+                                                                          ↓
+                                                                WhatsApp Cloud API (reply)
+```
+
+- **Lambda** (outside this repo): receives the WhatsApp webhook, identifies the tenant and the chat, stamps the message with its timestamp, and publishes to the tenant's queue.
+- **SQS FIFO**: one queue per tenant, `MessageGroupId = chatId`. One message per chat is in flight at a time. The message is deleted only after its reply is sent.
+- **Harness**: stateless. Reads the chat from MongoDB, stores the human entry, calls Haiku once with the whole thread, stores the reply, sends it, records its delivery state, and deletes the SQS message only when the reply is final.
+
+### Handling one message
+
+Full steps in [docs/architecture.md](docs/architecture.md), section 2. In short:
+
+1. The SQS poller receives a message. _Not built yet._
+2. The controller validates the body with zod. Invalid input goes to a dead-letter queue (D29).
+3. The service reads the chat document from MongoDB.
+4. If a reply already exists for this inbound `messageId`, its delivery state decides: `sent`, `unconfirmed`, and `rejected` are acknowledged; `sending` becomes `unconfirmed` and is not sent again; `pending` is sent from the stored text, without calling Haiku (D45, D46).
+5. Otherwise the human entry is appended if absent (atomic, D42), Haiku is called with the sorted thread (D31), and the reply is stored as `pending` (keyed by `replyTo = messageId`).
+6. The state moves to `sending`, the WhatsApp request is made, and the response sets `sent`, `pending` (429), `rejected`, or `unconfirmed` (D49). Only then the SQS message is acknowledged.
+
+Each message gets its own reply. There is no debounce and no batching (D40).
+
+**Note:** the current `ChatMessageService` implements an earlier flow (no stored replies, no delivery states). It must be rewritten to the steps above. It is not connected to anything yet.
+
+### Layers
+
+```
+src/
+  domain/        entities and value types (ChatMessage, InboundMessage). Imports nothing from other layers.
+  dtos/          edge validation (zod). Turns untrusted input into domain types.
+  repositories/  storage port (ChatHistoryRepository). The MongoDB adapter goes here. Depends on domain only.
+  services/      message handling (ChatMessageService) and the ThreadDispatcher port. Dependencies come from the constructor.
+  controllers/   entry point per input (SQS body). Decodes, validates, calls a service.
+  index.ts       composition root: createHarness(ports) builds the graph. Starts nothing.
+test/
+  support/       test doubles (in-memory repository, recording dispatcher). Production adapters live in src/.
+```
+
+Dependencies point inward. `dependency-cruiser` enforces the rules (see [docs/quality.md](docs/quality.md)).
+
+### Ports and adapters
+
+| Port                    | Adapter today                                              | Planned                              |
+| ----------------------- | ---------------------------------------------------------- | ------------------------------------ |
+| `ChatHistoryRepository` | none in `src/` (tests use `InMemoryChatHistoryRepository`) | MongoDB (D13)                        |
+| `ThreadDispatcher`      | none (tests use `RecordingThreadDispatcher`)               | Anthropic Haiku call + WhatsApp send |
+| SQS poller              | none                                                       | AWS SDK SQS receive/delete loop      |
+
+### State
+
+- The harness keeps no chat or dedupe state between messages (D39). Everything is in MongoDB.
+- Every read and write is scoped by `tenantId`.
+- A stored chat is never edited in place. It changes by appending a message, or by being replaced whole by compaction (D20, D33).
+
+### Storage model (planned)
+
+- One MongoDB document per chat, with its entries: human entries (`messageId`, `text`, `receivedAt`) and assistant entries (`replyTo`, `text`, `receivedAt`, `delivery`). One Business Context document per tenant (D33).
+- Human append is a conditional write on `messageId` (D42). A reply is created once per `replyTo` and moves through its `delivery` states with conditional updates (D46).
+- Compaction replaces the whole chat document. There are no versions.
+
+### Configuration
+
+- Fixed in `src/index.ts`: none. The service has no tuning parameters.
+- `.env.example` lists the planned variables (Anthropic, WhatsApp, Mongo, SQS, inference limit, metrics port). Only the SQS values are used by the local setup; the others are not read by code yet.
+
+### Open decisions that affect the architecture
+
+Full list in [docs/decisions.md](docs/decisions.md). The ones that most affect the design:
+
+- **D46**: no duplicate reply. A crash or timeout between `sending` and `sent` leaves the reply `unconfirmed` (not sent again) and alerted.
+- **D35**: compaction threshold number (the trigger is the byte size of the chat document).
+- **D47**: MongoDB document size limit (16 MB) for a chat document.
+- **D12**: daily limit (unit decided: tokens per tenant per day; storage, reset, and behavior open).
+- **D17**: quality gate and CI platform.
+
+Items marked **Open** must not be implemented as decided.
 
 ## Local development (LocalStack / SQS FIFO)
 
@@ -37,12 +121,39 @@ The setup creates three FIFO queues, one per tenant: `harness-client-a.fifo`, `h
 
 ```bash
 bun install          # also installs the lefthook hooks (prepare)
-bun run start        # src/index.ts (placeholder)
+bun run start        # runs src/index.ts; currently only exports createHarness, starts nothing
 bun run check        # full gate: format, lint, typecheck, deps, dead code, duplication, tests + coverage
 ```
 
 Individual scripts: `lint`, `format:check`, `typecheck`, `deps:check`, `dead:check`, `dup:check`, `test`, `test:coverage`. Rules and limits in [docs/quality.md](docs/quality.md).
 
+`secrets:check` (gitleaks) exists but is not part of `check`, because gitleaks is not installed yet.
+
 ## Status
 
-Local infra, documentation, and the quality gate are installed and configured. The harness code is not written yet (there is only a placeholder in `src/index.ts`).
+### Done
+
+- Local infrastructure: LocalStack with three SQS FIFO queues (`docker-compose.yml`, `localstack/init`).
+- Quality gate: `bun run check` passes (format, lint, typecheck, layer rules, dead code, duplication, 19 tests, 100% coverage on `src/`).
+- Edge validation of inbound messages (`src/dtos/inbound-message.dto.ts`): tenant, chat, message id, timestamp (epoch seconds), text up to 4096 characters, not blank. Invalid input is rejected.
+- Early `ChatMessageService.handle` (pre-D45/D46 flow): deduplicates, dispatches sorted by timestamp, acknowledges after dispatch. Kept as the base to rewrite; see the note above.
+- `ChatHistoryRepository` and `ThreadDispatcher` ports.
+- `SqsMessageController`: decodes and validates a message body and hands it to the service.
+- Composition root `createHarness(ports)`.
+
+### Not built yet
+
+- SQS poller (AWS SDK receive/delete loop, visibility handling, per-chat concurrency through FIFO groups).
+- MongoDB repository adapter (D13), with atomic `appendIfAbsent` (D42).
+- Inference: Haiku client and the `ThreadDispatcher` implementation (system prompt, Business Context read per message, thread, token budget).
+- WhatsApp Cloud API send and its error handling (D16).
+- Concurrency limit for inference (`MAX_CONCURRENT_INFERENCES`).
+- Storing the bot's replies and delivery states (D45, D46). Rewrite of `ChatMessageService` to the flow in architecture section 2.
+- Visibility timeout and client timeouts (D48). Redrive policy and dead-letter queues (D29, D30).
+- Compaction module (D14, D26, D35), including the size check.
+- Redelivery cap and dead-letter queue (D30); handling of rejected messages (D29).
+- Prometheus metrics endpoint (`METRICS_PORT`).
+- Logger (`docs/quality.md` requires one; `console` is forbidden in `src/`).
+- Daily limit per tenant (D12). OpenAI fallback (D11). Media (out of scope, D10).
+- CI (Q5) and gitleaks (installed later).
+- Verification of the Lambda field list against the Lambda (D15).

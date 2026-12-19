@@ -68,7 +68,7 @@ Forbidden, with a lint error:
 
 Verified: a temporary `domain/` file importing `dtos/` fails the gate with `domain-is-isolated`.
 
-This separation is what makes the eviction and CAS logic testable without network.
+This separation is what makes the dedupe and reply logic testable without network.
 
 ## Suppressions
 
@@ -79,7 +79,7 @@ This separation is what makes the eviction and CAS logic testable without networ
 ## Tests
 
 - `bun test` with coverage per file, not only global. Proposed threshold: 85% of lines and 90% of functions in `src/domain/`. In `src/infra/`, the threshold is lower and coverage comes from integration tests with LocalStack.
-- Required tests for the invariants in `AGENTS.md`: tenant isolation, whole-chat eviction, overflow, invalid compaction, version conflict (CAS), buffer concurrency.
+- Required tests for the invariants in `AGENTS.md`: tenant isolation, deduplication under concurrent copies, acknowledgement only after the reply, redelivery of unanswered and answered messages, invalid compaction.
 - A test must not depend on the real clock or the network. Time and clients are injected.
 - Check in `bunfig.toml` whether Bun 1.3.14 supports `coverageThreshold` before relying on it. If not, the check runs a script that reads the report.
 
