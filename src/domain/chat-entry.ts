@@ -29,7 +29,7 @@ export interface AssistantEntry {
 interface SummaryEntry {
   readonly role: "summary";
   readonly text: string;
-  /** Epoch milliseconds of the last entry it summarizes. */
+  /** Epoch milliseconds of the last entry it summarizes, never later than the message kept after it. */
   readonly receivedAt: number;
 }
 

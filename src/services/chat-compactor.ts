@@ -1,6 +1,7 @@
 import type { ChatEntry } from "../domain/chat-entry.ts";
 import type { ChatHistoryRepository } from "../repositories/chat-history-repository.ts";
 import type { ThreadMessage } from "../domain/thread-message.ts";
+import { byteSize, hasUnanswered, sortByTime, toThreadMessages } from "../domain/thread.ts";
 
 /** Port for the compaction model call. Not charged to the tenant's quota (D63). */
 export interface Summarizer {
@@ -57,7 +58,9 @@ export class ChatCompactor implements Compactor {
     if (index < 0 || current === undefined) {
       return entries;
     }
-    const older = entries.filter((_, position) => position !== index);
+    // Sorted before the cut: stored order can differ from message time (D31), and the cut must
+    // drop the oldest messages, not the first stored ones.
+    const older = sortByTime(entries.filter((_, position) => position !== index));
     if (older.length === 0 || !needsCompaction(entries, older, this.thresholdBytes)) {
       return entries;
     }
@@ -82,14 +85,17 @@ export class ChatCompactor implements Compactor {
   ): Promise<readonly ChatEntry[] | undefined> {
     let text: string;
     try {
-      text = await this.summarizer.summarize(older.map(toMessage));
+      text = await this.summarizer.summarize(toThreadMessages(older));
     } catch {
       return undefined;
     }
+    // In a burst, the reply to an earlier message can be newer than the current message. The summary
+    // must still sort before the current message, so its time never passes it.
+    const lastOlder = older.at(-1)?.receivedAt ?? current.receivedAt;
     const summary: ChatEntry = {
       role: "summary",
       text,
-      receivedAt: Math.max(...older.map((entry) => entry.receivedAt)),
+      receivedAt: Math.min(lastOlder, current.receivedAt),
     };
     const compacted: ChatEntry[] = [summary, current];
     return byteSize(compacted) < byteSize(entries) ? compacted : undefined;
@@ -101,22 +107,5 @@ function needsCompaction(
   older: readonly ChatEntry[],
   thresholdBytes: number,
 ): boolean {
-  return hasBacklog(older) || byteSize(entries) > thresholdBytes;
-}
-
-/** A human message older than the current one that has no reply. */
-function hasBacklog(older: readonly ChatEntry[]): boolean {
-  const answered = new Set(
-    older.flatMap((entry) => (entry.role === "assistant" ? [entry.replyTo] : [])),
-  );
-  return older.some((entry) => entry.role === "human" && !answered.has(entry.messageId));
-}
-
-function byteSize(entries: readonly ChatEntry[]): number {
-  return new TextEncoder().encode(JSON.stringify(entries)).length;
-}
-
-function toMessage(entry: ChatEntry): ThreadMessage {
-  if (entry.role === "summary") return { role: "human", text: entry.text };
-  return { role: entry.role, text: entry.text };
+  return hasUnanswered(older) || byteSize(entries) > thresholdBytes;
 }

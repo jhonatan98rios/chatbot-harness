@@ -1,4 +1,4 @@
-import type { ThreadMessage } from "../../src/services/chat-message-service.ts";
+import type { ThreadMessage } from "../../src/domain/thread-message.ts";
 import type { Summarizer } from "../../src/services/chat-compactor.ts";
 
 /** Test double of Summarizer. Records every call and answers with `summary`, or rejects. */

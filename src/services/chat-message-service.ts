@@ -6,8 +6,7 @@ import type { ChatHistoryRepository } from "../repositories/chat-history-reposit
 import type { UsageRepository } from "../repositories/usage-repository.ts";
 import type { Compactor } from "./chat-compactor.ts";
 import type { ThreadMessage } from "../domain/thread-message.ts";
-
-export type { ThreadMessage };
+import { toThreadMessages } from "../domain/thread.ts";
 
 export interface InferenceRequest {
   readonly systemPrompt: string;
@@ -235,15 +234,4 @@ function isReplyTo(entry: ChatEntry, messageId: string): entry is AssistantEntry
 
 function isHumanWith(entry: ChatEntry, messageId: string): entry is HumanEntry {
   return entry.role === "human" && entry.messageId === messageId;
-}
-
-function toThreadMessages(entries: readonly ChatEntry[]): ThreadMessage[] {
-  return entries.toSorted((a, b) => a.receivedAt - b.receivedAt).map(toThreadMessage);
-}
-
-function toThreadMessage(entry: ChatEntry): ThreadMessage {
-  if (entry.role === "summary") {
-    return { role: "human", text: `Summary of the earlier conversation:\n${entry.text}` };
-  }
-  return { role: entry.role, text: entry.text };
 }

@@ -3,8 +3,8 @@ import type {
   Inference,
   InferenceRequest,
   InferenceResult,
-  ThreadMessage,
 } from "../services/chat-message-service.ts";
+import type { ThreadMessage } from "../domain/thread-message.ts";
 import type { Summarizer } from "../services/chat-compactor.ts";
 
 /** The part of the Anthropic SDK client this adapter uses. Injected, so tests need no network. */

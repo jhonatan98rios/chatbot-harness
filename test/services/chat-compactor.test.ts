@@ -92,3 +92,27 @@ describe("ChatCompactor forced cut", () => {
     expect(cuts).toEqual([["t1", "c1", 2]]);
   });
 });
+
+describe("ChatCompactor ordering (D31)", () => {
+  it("cuts by message time, not by stored order", async () => {
+    const summarizer = new FakeSummarizer("s");
+    const compactor = new ChatCompactor(new InMemoryChatHistoryRepository(), summarizer, 0, {
+      maxEntries: 2,
+      onCut: () => undefined,
+    });
+    const chat = [human("new", 30), human("mid", 20), human("old", 10), human("now", 40)];
+
+    await compactor.compact("t", "c", chat, "now");
+
+    expect(summarizer.calls[0]?.map((message) => message.text)).toEqual(["text mid", "text new"]);
+  });
+
+  it("keeps the summary before the current message when an earlier reply is newer than it", async () => {
+    const { compactor } = setup(0, new FakeSummarizer("s"));
+    const burst = [human("m1", 1), reply("m1", 50), human("m2", 2)];
+
+    const result = await compactor.compact("t", "c", burst, "m2");
+
+    expect(result).toEqual([{ role: "summary", text: "s", receivedAt: 2 }, human("m2", 2)]);
+  });
+});
