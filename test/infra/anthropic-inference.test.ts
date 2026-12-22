@@ -123,6 +123,7 @@ describe("AnthropicSummarizer", () => {
     const summarizer = new AnthropicSummarizer(api, { model: "m", maxTokens: 256 });
 
     expect(await summarizer.summarize([{ role: "human", text: "oi" }])).toBe("Resumo.");
+    expect(summarizer.maxSummaryTokens).toBe(256);
     expect(api.calls).toHaveLength(1);
     expect(JSON.stringify(api.calls)).toContain("Summarize");
   });

@@ -38,9 +38,9 @@ Tenant configuration must not be duplicated across services.
 Collection: `usage` (one document per tenant and period). Written only by the harness.
 
 - Holds the limit (set by the admin system or config; source open, see D12), the consumed tokens, and the period.
-- Before a Haiku call: one conditional update that increments the counter only if it stays under the limit. If the update does not match, the message is stored without a reply (D59). The reservation is the estimated input (UTF-8 bytes / 3) plus the output limit.
+- Before a Haiku call: one conditional update that increments the counter only if it stays under the limit. If the update does not match, the message is stored without a reply (D59). The reservation is the estimated input (UTF-8 bytes / 3) plus the output limit. When compaction is planned, the estimated input is the current message plus the summary limit, not the stored backlog (D67).
 - After the response: record the actual tokens used.
-- If the Haiku call fails because of our side, the reserved tokens are returned (D62).
+- If anything between the reservation and the reply fails on our side (compaction, its storage, or the Haiku call), the reserved tokens are returned (D62).
 - Compaction calls do not consume quota (D63).
 
 Period and limit values are open (D12) and set by the owner. The flow uses configurable values.

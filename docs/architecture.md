@@ -88,7 +88,9 @@ Token budget: `context_window - system_prompt - business_context - thread - rese
 - A separate module (D26), not part of message handling.
 - Runs on a whole chat. The compacted thread replaces the chat document as a whole (D20, D33).
 - Accepted only if the new thread is strictly smaller by the project's metric.
-- Strategy (D14), trigger (D35), and document size handling (D47) are open.
+- Order before a reply: plan the compaction, reserve quota for the compacted size, compact, call Haiku (D60, D67). If compaction fails, the chat is kept whole and the reservation is raised to cover it. If the quota does not allow that, the message stays stored without a reply.
+- Code: `domain/compaction-plan.ts` decides, `services/chat-compactor.ts` runs the plan, `services/quota-guard.ts` holds the reservation.
+- The threshold number (D35) and document size handling (D47) are open.
 
 ## 9. Media
 

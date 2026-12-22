@@ -28,10 +28,22 @@ function setup(threshold: number, summarizer = new FakeSummarizer()) {
   return { repository, summarizer, compactor };
 }
 
+/** Plans and runs a compaction. Returns the chat to answer from: `chat` itself when it was kept. */
+async function compactIn(
+  compactor: ChatCompactor,
+  chat: readonly ChatEntry[],
+  currentMessageId: string,
+  ...[tenantId = "t", chatId = "c"]: string[]
+): Promise<readonly ChatEntry[]> {
+  const plan = compactor.plan(chat, currentMessageId);
+  if (plan === undefined) return chat;
+  return (await compactor.compact(tenantId, chatId, chat, plan)) ?? chat;
+}
+
 describe("ChatCompactor", () => {
   it("does nothing when there is no backlog and the chat is small", async () => {
     const { summarizer, compactor } = setup(1_000_000);
-    expect(await compactor.compact("t", "c", answeredChat, "m3")).toBe(answeredChat);
+    expect(await compactIn(compactor, answeredChat, "m3")).toBe(answeredChat);
     expect(summarizer.calls).toHaveLength(0);
   });
 
@@ -39,7 +51,7 @@ describe("ChatCompactor", () => {
     const { repository, summarizer, compactor } = setup(1_000_000);
     await repository.replaceChat("t", "c", backlogChat);
 
-    const result = await compactor.compact("t", "c", backlogChat, "m3");
+    const result = await compactIn(compactor, backlogChat, "m3");
 
     expect(result).toEqual([{ role: "summary", text: "summary", receivedAt: 3 }, human("m3", 4)]);
     expect(summarizer.calls).toHaveLength(1);
@@ -50,7 +62,7 @@ describe("ChatCompactor", () => {
     const { repository, compactor } = setup(1_000_000, new FakeSummarizer("s", true));
     await repository.replaceChat("t", "c", backlogChat);
 
-    expect(await compactor.compact("t", "c", backlogChat, "m3")).toBe(backlogChat);
+    expect(await compactIn(compactor, backlogChat, "m3")).toBe(backlogChat);
     expect(await repository.findChat("t", "c")).toEqual(backlogChat);
   });
 
@@ -59,20 +71,20 @@ describe("ChatCompactor", () => {
     const { repository, compactor } = setup(1_000_000, huge);
     await repository.replaceChat("t", "c", backlogChat);
 
-    expect(await compactor.compact("t", "c", backlogChat, "m3")).toBe(backlogChat);
+    expect(await compactIn(compactor, backlogChat, "m3")).toBe(backlogChat);
     expect(await repository.findChat("t", "c")).toEqual(backlogChat);
   });
 
   it("compacts a large chat by size even without a backlog", async () => {
     const { summarizer, compactor } = setup(10);
-    const result = await compactor.compact("t", "c", answeredChat, "m3");
+    const result = await compactIn(compactor, answeredChat, "m3");
     expect(result[0]?.role).toBe("summary");
     expect(summarizer.calls).toHaveLength(1);
   });
 
   it("does nothing when the current message is not in the chat", async () => {
     const { summarizer, compactor } = setup(10);
-    expect(await compactor.compact("t", "c", backlogChat, "missing")).toBe(backlogChat);
+    expect(await compactIn(compactor, backlogChat, "missing")).toBe(backlogChat);
     expect(summarizer.calls).toHaveLength(0);
   });
 });
@@ -86,7 +98,7 @@ describe("ChatCompactor forced cut", () => {
       maxEntries: 1,
       onCut: (tenantId, chatId, dropped) => cuts.push([tenantId, chatId, dropped]),
     });
-    const result = await compactor.compact("t1", "c1", backlogChat, "m3");
+    const result = await compactIn(compactor, backlogChat, "m3", "t1", "c1");
     expect(summarizer.calls[0]).toEqual([{ role: "human", text: "text m2" }]);
     expect(result.map((entry) => entry.role)).toEqual(["summary", "human"]);
     expect(cuts).toEqual([["t1", "c1", 2]]);
@@ -102,7 +114,7 @@ describe("ChatCompactor ordering (D31)", () => {
     });
     const chat = [human("new", 30), human("mid", 20), human("old", 10), human("now", 40)];
 
-    await compactor.compact("t", "c", chat, "now");
+    await compactIn(compactor, chat, "now");
 
     expect(summarizer.calls[0]?.map((message) => message.text)).toEqual(["text mid", "text new"]);
   });
@@ -111,7 +123,7 @@ describe("ChatCompactor ordering (D31)", () => {
     const { compactor } = setup(0, new FakeSummarizer("s"));
     const burst = [human("m1", 1), reply("m1", 50), human("m2", 2)];
 
-    const result = await compactor.compact("t", "c", burst, "m2");
+    const result = await compactIn(compactor, burst, "m2");
 
     expect(result).toEqual([{ role: "summary", text: "s", receivedAt: 2 }, human("m2", 2)]);
   });

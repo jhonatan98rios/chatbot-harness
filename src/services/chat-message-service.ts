@@ -70,9 +70,10 @@ export interface ChatMessageDeps {
  * Nothing is kept in memory after `handle` returns.
  *
  * 1. Read the chat. If a reply exists for this message, resume from its delivery state.
- * 2. Otherwise store the human entry if absent. Reserve quota for the call. Without quota,
- *    acknowledge and stop: the message is stored, not answered (D59).
- * 3. Call inference with the whole chat, record the actual tokens, store the reply as
+ * 2. Otherwise store the human entry if absent. Reserve quota for the call, sized for the compacted
+ *    chat when compaction is planned. Without quota, acknowledge and stop: the message is stored,
+ *    not answered (D59).
+ * 3. Compact the chat if planned, call inference, record the actual tokens, store the reply as
  *    `pending`, send it, mark it `sent`, acknowledge. If compaction or inference fails, the
  *    reservation is returned (D62).
  * A failure before the acknowledgement leaves the SQS message in the queue; on redelivery
@@ -140,20 +141,41 @@ export class ChatMessageService {
     return this.send(tenantId, chatId, pending, acknowledge);
   }
 
-  /** Compaction and inference under the tenant's quota. Undefined when there is no quota. */
+  /**
+   * Compaction and inference under the tenant's quota. Undefined when there is no quota.
+   *
+   * The reservation covers the request that will be sent, not the stored chat. Reserving for the
+   * whole backlog would refuse a chat larger than the limit in every period: it would never be
+   * compacted, so it would never be answered (D60).
+   */
   private async generate(
     message: InboundMessage,
     thread: readonly ChatEntry[],
   ): Promise<InferenceResult | undefined> {
     const { tenantId, chatId, messageId } = message;
+    const { compactor, inference } = this.deps;
     const request = await this.buildRequest(tenantId, thread);
-    return this.quota.run(tenantId, request.sentAt, requestTokens(request), async () => {
+    const plan = compactor.plan(thread, messageId);
+    const wholeTokens = requestTokens(request);
+    if (plan === undefined) {
+      return this.quota.run(tenantId, request.sentAt, wholeTokens, () =>
+        inference.generateReply(request),
+      );
+    }
+    const currentOnly = { ...request, messages: toThreadMessages([plan.current]) };
+    // The minimum keeps a small backlog from being refused for a summary larger than itself.
+    const projected = Math.min(
+      wholeTokens,
+      requestTokens(currentOnly) + compactor.maxSummaryTokens,
+    );
+    return this.quota.run(tenantId, request.sentAt, projected, async (raiseTo) => {
       // Compaction runs only with quota, and its model calls are not charged (D60, D63).
-      const compacted = await this.deps.compactor.compact(tenantId, chatId, thread, messageId);
-      return this.deps.inference.generateReply({
-        ...request,
-        messages: toThreadMessages(compacted),
-      });
+      const compacted = await compactor.compact(tenantId, chatId, thread, plan);
+      if (compacted !== undefined) {
+        return inference.generateReply({ ...request, messages: toThreadMessages(compacted) });
+      }
+      // The chat was kept whole (D14), so the projection no longer covers the request.
+      return (await raiseTo(wholeTokens)) ? inference.generateReply(request) : undefined;
     });
   }
 

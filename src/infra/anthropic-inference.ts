@@ -102,6 +102,10 @@ export class AnthropicSummarizer implements Summarizer {
     private readonly options: AnthropicSummarizerOptions,
   ) {}
 
+  get maxSummaryTokens(): number {
+    return this.options.maxTokens;
+  }
+
   async summarize(messages: readonly ThreadMessage[]): Promise<string> {
     const response = await this.api.create({
       model: this.options.model,

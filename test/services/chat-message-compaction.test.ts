@@ -19,10 +19,9 @@ function inbound(messageId: string, receivedAt: number): InboundMessage {
 }
 
 /** Builds the service over one repository, with a real compactor and the given quota limit. */
-function setup(limitTokens: number) {
+function setup(limitTokens: number, summarizer = new FakeSummarizer("resumo")) {
   const repository = new InMemoryChatHistoryRepository();
   const inference = new FakeInference("answer");
-  const summarizer = new FakeSummarizer("resumo");
   const sender = new RecordingReplySender();
   const quota = quotaPolicy(limitTokens);
   const compactor = new ChatCompactor(repository, summarizer, 1_000_000);
@@ -75,4 +74,37 @@ it("returns the reservation when storing the compacted chat fails (D62)", async 
 
   expect(await failureOf(service.handle(inbound("m2", 2), noAck))).toBeInstanceOf(Error);
   expect(await quota.usage.consumed("t", periodFor(NOW))).toBe(0);
+});
+
+/** About 100 KB of blocked messages: around 33,000 estimated tokens. */
+const hugeBacklog: ChatEntry[] = Array.from({ length: 50 }, (_, index) => ({
+  role: "human",
+  messageId: `b${String(index)}`,
+  text: "y".repeat(2000),
+  receivedAt: index,
+}));
+
+it("answers a chat whose backlog alone is larger than the quota limit (D60)", async () => {
+  const { repository, inference, service } = setup(20_000);
+  await repository.replaceChat("t", "c", hugeBacklog);
+
+  expect(await service.handle(inbound("m1", 100), noAck)).toBe("answered");
+  expect(inference.requests[0]?.messages).toHaveLength(2);
+});
+
+it("does not answer past the quota when compaction fails and the whole chat does not fit", async () => {
+  const { repository, inference, service, quota } = setup(20_000, new FakeSummarizer("s", true));
+  await repository.replaceChat("t", "c", hugeBacklog);
+
+  expect(await service.handle(inbound("m1", 100), noAck)).toBe("stored");
+  expect(inference.requests).toHaveLength(0);
+  expect(await quota.usage.consumed("t", periodFor(NOW))).toBe(0);
+});
+
+it("answers from the whole chat when compaction fails and the quota allows it (D14)", async () => {
+  const { repository, inference, service } = setup(1_000_000, new FakeSummarizer("s", true));
+  await repository.replaceChat("t", "c", hugeBacklog);
+
+  expect(await service.handle(inbound("m1", 100), noAck)).toBe("answered");
+  expect(inference.requests[0]?.messages).toHaveLength(51);
 });
