@@ -1,10 +1,10 @@
 import type { AssistantEntry, ChatEntry, HumanEntry } from "../domain/chat-entry.ts";
 import { toHumanEntry } from "../domain/chat-entry.ts";
 import type { InboundMessage } from "../domain/inbound-message.ts";
-import { estimateTokens, periodFor } from "../domain/usage.ts";
+import { estimateTokens } from "../domain/usage.ts";
 import type { ChatHistoryRepository } from "../repositories/chat-history-repository.ts";
-import type { UsageRepository } from "../repositories/usage-repository.ts";
 import type { Compactor } from "./chat-compactor.ts";
+import { QuotaGuard, type QuotaPolicy } from "./quota-guard.ts";
 import type { ThreadMessage } from "../domain/thread-message.ts";
 import { toThreadMessages } from "../domain/thread.ts";
 
@@ -27,14 +27,6 @@ export interface InferenceResult {
 /** Port for inference. Resolves with the reply, or rejects when no reply was produced. */
 export interface Inference {
   generateReply(request: InferenceRequest): Promise<InferenceResult>;
-}
-
-/** Token quota of a tenant per period (tenants.md §3). Limit and period are configuration (D12). */
-export interface QuotaPolicy {
-  readonly usage: UsageRepository;
-  readonly limitTokens: number;
-  /** Output tokens reserved on top of the estimated input, per call. */
-  readonly reserveOutputTokens: number;
 }
 
 export interface OutboundReply {
@@ -81,13 +73,17 @@ export interface ChatMessageDeps {
  * 2. Otherwise store the human entry if absent. Reserve quota for the call. Without quota,
  *    acknowledge and stop: the message is stored, not answered (D59).
  * 3. Call inference with the whole chat, record the actual tokens, store the reply as
- *    `pending`, send it, mark it `sent`, acknowledge. If inference fails, the reservation is
- *    returned (D62).
+ *    `pending`, send it, mark it `sent`, acknowledge. If compaction or inference fails, the
+ *    reservation is returned (D62).
  * A failure before the acknowledgement leaves the SQS message in the queue; on redelivery
  * the stored state decides what happens next (no second inference call, no second send).
  */
 export class ChatMessageService {
-  constructor(private readonly deps: ChatMessageDeps) {}
+  private readonly quota: QuotaGuard;
+
+  constructor(private readonly deps: ChatMessageDeps) {
+    this.quota = new QuotaGuard(deps.quota);
+  }
 
   async handle(message: InboundMessage, acknowledge: Acknowledge): Promise<HandleOutcome> {
     const { tenantId, chatId, messageId } = message;
@@ -119,27 +115,18 @@ export class ChatMessageService {
     return [...stored, entry];
   }
 
-  /** Quota, compaction, inference, pending reply, send. Acknowledges only after the reply is sent. */
+  /** Generates, stores and sends the reply. Without quota, acknowledges the stored message (D59). */
   private async answer(
     message: InboundMessage,
     thread: readonly ChatEntry[],
     acknowledge: Acknowledge,
   ): Promise<HandleOutcome> {
     const { tenantId, chatId, messageId } = message;
-    const sentAt = this.deps.now();
-    const period = periodFor(sentAt);
-    const estimate = await this.buildRequest(tenantId, thread, sentAt);
-    const reserved = estimateTokens(JSON.stringify(estimate)) + this.deps.quota.reserveOutputTokens;
-    const { usage, limitTokens } = this.deps.quota;
-    if (!(await usage.reserve(tenantId, period, reserved, limitTokens))) {
+    const result = await this.generate(message, thread);
+    if (result === undefined) {
       await acknowledge();
       return "stored";
     }
-    // Compaction runs only with quota, and its model calls are not charged (D60, D63).
-    const compacted = await this.deps.compactor.compact(tenantId, chatId, thread, messageId);
-    const request =
-      compacted === thread ? estimate : await this.buildRequest(tenantId, compacted, sentAt);
-    const result = await this.generate(tenantId, period, reserved, request);
     const pending: AssistantEntry = {
       role: "assistant",
       replyTo: messageId,
@@ -153,36 +140,33 @@ export class ChatMessageService {
     return this.send(tenantId, chatId, pending, acknowledge);
   }
 
+  /** Compaction and inference under the tenant's quota. Undefined when there is no quota. */
+  private async generate(
+    message: InboundMessage,
+    thread: readonly ChatEntry[],
+  ): Promise<InferenceResult | undefined> {
+    const { tenantId, chatId, messageId } = message;
+    const request = await this.buildRequest(tenantId, thread);
+    return this.quota.run(tenantId, request.sentAt, requestTokens(request), async () => {
+      // Compaction runs only with quota, and its model calls are not charged (D60, D63).
+      const compacted = await this.deps.compactor.compact(tenantId, chatId, thread, messageId);
+      return this.deps.inference.generateReply({
+        ...request,
+        messages: toThreadMessages(compacted),
+      });
+    });
+  }
+
   private async buildRequest(
     tenantId: string,
     thread: readonly ChatEntry[],
-    sentAt: number,
   ): Promise<InferenceRequest> {
     return {
       systemPrompt: await this.deps.repository.findSystemPrompt(tenantId),
-      sentAt,
+      sentAt: this.deps.now(),
       timeZone: await this.deps.repository.findTimeZone(tenantId),
       messages: toThreadMessages(thread),
     };
-  }
-
-  /** Calls inference and corrects the reservation to the actual tokens, or returns it on failure (D62). */
-  private async generate(
-    tenantId: string,
-    period: string,
-    reserved: number,
-    request: InferenceRequest,
-  ): Promise<InferenceResult> {
-    const { usage } = this.deps.quota;
-    let result: InferenceResult;
-    try {
-      result = await this.deps.inference.generateReply(request);
-    } catch (error: unknown) {
-      await usage.adjust(tenantId, period, -reserved);
-      throw error;
-    }
-    await usage.adjust(tenantId, period, result.tokens - reserved);
-    return result;
   }
 
   /** Resumes a stored reply from its delivery state. Inference is never called here. */
@@ -234,4 +218,8 @@ function isReplyTo(entry: ChatEntry, messageId: string): entry is AssistantEntry
 
 function isHumanWith(entry: ChatEntry, messageId: string): entry is HumanEntry {
   return entry.role === "human" && entry.messageId === messageId;
+}
+
+function requestTokens(request: InferenceRequest): number {
+  return estimateTokens(JSON.stringify(request));
 }
