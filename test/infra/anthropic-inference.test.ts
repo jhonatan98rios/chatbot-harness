@@ -46,6 +46,7 @@ const THREAD = [
 const EXPECTED_CALL = {
   model: "claude-haiku-5-5",
   max_tokens: 64,
+  thinking: { type: "disabled" },
   system: "sys\nCurrent date and time: Saturday, 2026-12-19 14:32 (America/Sao_Paulo).",
   messages: [
     { role: "user", content: "oi" },
@@ -145,6 +146,7 @@ describe("AnthropicSummarizer", () => {
 
     expect(api.calls).toMatchObject([
       {
+        thinking: { type: "disabled" },
         messages: [
           {
             role: "user",

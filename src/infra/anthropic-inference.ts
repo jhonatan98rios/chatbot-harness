@@ -24,6 +24,13 @@ export interface AnthropicInferenceOptions {
   readonly maxTokens: number;
 }
 
+/**
+ * Haiku 5.5 thinks by default, and thinking tokens count toward `max_tokens`. With the short limits
+ * used here, that could cut a reply or make a summary fail, so it is off (D70). Some larger models
+ * reject this setting with a 400: check it before changing ANTHROPIC_MODEL.
+ */
+const NO_THINKING = { type: "disabled" } as const;
+
 /** Text blocks joined and trimmed. Empty when there is none. */
 function textOf(response: MessageResponse): string {
   return response.content
@@ -63,6 +70,7 @@ export class AnthropicInference implements Inference {
     const response = await this.api.create({
       model: this.options.model,
       max_tokens: this.options.maxTokens,
+      thinking: NO_THINKING,
       system: `${request.systemPrompt}\nCurrent date and time: ${describeMoment(request.sentAt, request.timeZone)}.`,
       messages: toTurns(request.messages),
     });
@@ -130,6 +138,7 @@ export class AnthropicSummarizer implements Summarizer {
     const response = await this.api.create({
       model: this.options.model,
       max_tokens: this.options.maxTokens,
+      thinking: NO_THINKING,
       system: SUMMARY_SYSTEM_PROMPT,
       messages: [{ role: "user", content: toTranscript(messages) }],
     });
