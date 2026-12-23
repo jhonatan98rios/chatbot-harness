@@ -41,7 +41,7 @@ export interface SqsPollerDeps {
 /**
  * Receives messages from one FIFO queue and hands each one to the controller, in order.
  * A message is removed only when the service acknowledges it, or when it is invalid
- * (invalid input is not retried; D29 asks for a dead-letter queue, not built yet).
+ * (copied to the dead-letter queue first, not retried; D29).
  */
 export class SqsPoller {
   constructor(private readonly deps: SqsPollerDeps) {}

@@ -18,15 +18,15 @@ WhatsApp → Lambda → SQS FIFO (one queue per tenant, group = chatId) → Bun 
 
 Let `M` be the inbound message, with `messageId` as its key.
 
-1. The poller receives one SQS message. _Not built yet._
+1. The poller receives one SQS message.
 2. The controller decodes and validates the body with zod. Invalid input goes to the dead-letter queue (D29).
-3. The service reads the chat document by `(tenantId, chatId)`.
+3. The gateway checks the tenant (D59): not active is discarded, billing not active is stored without a reply. Otherwise the service reads the chat document by `(tenantId, chatId)`.
 4. **Reply exists** (an assistant entry with `replyTo = M.messageId`):
    - `delivery` is `sent`, `unconfirmed`, or `rejected`: acknowledge, done.
    - `delivery` is `sending`: set it to `unconfirmed` (conditional), acknowledge. Do not send (D46).
    - `delivery` is `pending`: go to step 7 with the stored text. Haiku is not called (D45).
 5. **No reply yet.** Append the human entry for `M` if absent (conditional, D42). If another copy is being stored, stop without acknowledging.
-6. Build the thread: all entries of the chat, including `M`, sorted by `receivedAt` (D31). Call Haiku (D2). On failure, stop without acknowledging (D44). Store the assistant entry with `replyTo = M.messageId`, `delivery = pending`, as a conditional write. If it already exists, another handler won: stop without acknowledging.
+6. Plan compaction, reserve quota, and compact if planned (section 8). Without quota, acknowledge and stop: `M` stays stored (D60). Build the thread: all entries of the chat, including `M`, in conversation order (D31, D68). Call Haiku (D2). On failure, stop without acknowledging (D44). Store the assistant entry with `replyTo = M.messageId`, `delivery = pending`, as a conditional write. If it already exists, another handler won: stop without acknowledging.
 7. Set `delivery = sending` (conditional from `pending`). Send through the WhatsApp Cloud API. Map the response (D49):
    - 2xx: set `sent`, acknowledge.
    - 429: set `pending`, do not acknowledge, redelivery.
@@ -73,7 +73,7 @@ tenants: { tenantId, businessContext }
 
 ## 6. Payload
 
-Order: system prompt + tenant Business Context + whole thread sorted by `receivedAt` (D31). Assistant entries are sent as assistant turns.
+Order: system prompt + tenant Business Context + whole thread in conversation order (D31, D68). Assistant entries are sent as assistant turns.
 
 Token budget: `context_window - system_prompt - business_context - thread - reserved_output - margin`. Exact Haiku window values are not defined here yet.
 
@@ -85,7 +85,7 @@ Token budget: `context_window - system_prompt - business_context - thread - rese
 
 ## 8. Compaction
 
-- A separate module (D26), not part of message handling.
+- A separate module (D26). Message handling calls it before a reply (D60).
 - Runs on a whole chat. The compacted thread replaces the chat document as a whole (D20, D33).
 - Accepted only if the new thread is strictly smaller by the project's metric.
 - Order before a reply: plan the compaction, reserve quota for the compacted size, compact, call Haiku (D60, D67). If the summary fails, the chat is kept whole, or only cut when it is above the forced cap (D61, D69), and the reservation is raised to cover it. If the quota does not allow that, the message stays stored without a reply.
@@ -118,18 +118,18 @@ Initial suggestion (to be confirmed):
 
 ```
 src/
-  domain/        entities and value types (ChatMessage, InboundMessage). No imports from other layers.
+  domain/        entities and pure rules (thread order, compaction plan, tenant gate). No imports from other layers.
   dtos/          edge validation with zod. Turns untrusted input into domain types.
-  repositories/  storage port (ChatHistoryRepository). MongoDB adapter goes here. Depends on domain only.
-  services/      message handling (ChatMessageService) and the ThreadDispatcher port. Dependencies come from the constructor.
+  repositories/  storage ports (chats, tenants, usage) and their MongoDB adapters. Depends on domain only.
+  services/      gateway, message flow, reply delivery, compaction, quota. Dependencies come from the constructor.
   controllers/   entry point of each input (SQS body today). Decodes, validates, calls a service.
   index.ts       composition root. Starts nothing.
 test/
-  support/       test doubles (in-memory repository, recording dispatcher). Production adapters live in src/.
+  support/       test doubles (fake inference, fake summarizer, recording sender). Production adapters live in src/.
 ```
 
 - Dependencies point inward. `dependency-cruiser` enforces it (`docs/quality.md`).
-- `ChatMessageService` follows section 2 (stored replies, delivery states). The SQS poller, the Anthropic adapter, and the fake WhatsApp connector exist; the MongoDB adapter does not, and the WhatsApp Cloud API adapter is not written yet.
+- `ChatMessageService` follows section 2 (stored replies, delivery states). The SQS poller, the Anthropic adapter, and the fake WhatsApp connector exist; so do the MongoDB adapters. The WhatsApp Cloud API adapter is not written yet.
 
 ## 12. Configuration
 

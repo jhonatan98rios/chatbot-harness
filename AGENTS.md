@@ -19,7 +19,7 @@ Receive messages from SQS (one queue per tenant, FIFO group per chat), read the 
 - Do not break tenant isolation. Every read, write, and reference validates `tenantId`.
 - Do not edit a chat in place. A chat changes only by appending one message, or by being replaced whole by its compacted version. No partial edits, no partial deletes (D20).
 - Do not version chats. There are no snapshots, forks, rewinds, version numbers, or compare-and-set (D33).
-- Do not build the thread in read or write order. Sort by the Lambda timestamp (D31).
+- Do not build the thread in read or write order. Sort by the Lambda timestamp (D31), with each reply right after the message it answers (D68).
 - Do not delete an SQS message before its reply is sent (D25).
 - Do not acknowledge a message whose append failed (D42).
 - Do not send a reply whose delivery state is `sending` or `unconfirmed`. Never repeat an outcome-unknown send (D46).
