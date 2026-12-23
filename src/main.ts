@@ -3,6 +3,7 @@ import { SQSClient } from "@aws-sdk/client-sqs";
 import { MongoClient } from "mongodb";
 import { AnthropicInference, AnthropicSummarizer } from "./infra/anthropic-inference.ts";
 import { AwsSqsQueueClient } from "./infra/aws-sqs-queue-client.ts";
+import { positiveIntegerEnv, requireEnv } from "./infra/env.ts";
 import { createFileLogSink } from "./infra/file-log.ts";
 import { FakeWhatsappSender } from "./infra/fake-whatsapp-sender.ts";
 import { SqsPoller } from "./infra/sqs-poller.ts";
@@ -17,62 +18,17 @@ import { parseTenant } from "./dtos/tenant.dto.ts";
 const MAX_OUTPUT_TOKENS = 1024;
 const SUMMARY_MAX_TOKENS = 1024;
 
-/**
- * Token quota per tenant and period. The default is a placeholder until the owner sets the real
- * value (D12). Set QUOTA_TOKENS_PER_PERIOD to override it.
- */
+// Placeholders until the owner sets the real values. Each one has an environment variable.
+/** Token quota per tenant and period (D12). */
 const PLACEHOLDER_QUOTA_TOKENS = 1_000_000;
-
-/**
- * Chat size above which compaction runs (D35). Placeholder until the owner sets it.
- * Set COMPACTION_THRESHOLD_BYTES to override it.
- */
+/** Chat size above which compaction runs (D35). */
 const PLACEHOLDER_COMPACTION_THRESHOLD_BYTES = 200_000;
-
-function compactionThresholdBytes(): number {
-  const raw = Bun.env.COMPACTION_THRESHOLD_BYTES;
-  if (raw === undefined || raw === "") return PLACEHOLDER_COMPACTION_THRESHOLD_BYTES;
-  const value = Number(raw);
-  if (!Number.isInteger(value) || value <= 0) {
-    throw new Error("COMPACTION_THRESHOLD_BYTES must be a positive integer");
-  }
-  return value;
-}
-
-/** Placeholder until the owner sets the real cap (D61). Override with COMPACTION_MAX_ENTRIES. */
+/** Messages kept by the forced cut (D61). */
 const PLACEHOLDER_COMPACTION_MAX_ENTRIES = 500;
-
-function compactionMaxEntries(): number {
-  const raw = Bun.env.COMPACTION_MAX_ENTRIES;
-  if (raw === undefined || raw === "") return PLACEHOLDER_COMPACTION_MAX_ENTRIES;
-  const value = Number(raw);
-  if (!Number.isInteger(value) || value <= 0) {
-    throw new Error("COMPACTION_MAX_ENTRIES must be a positive integer");
-  }
-  return value;
-}
-
-function quotaLimit(): number {
-  const raw = Bun.env.QUOTA_TOKENS_PER_PERIOD;
-  if (raw === undefined || raw === "") return PLACEHOLDER_QUOTA_TOKENS;
-  const value = Number(raw);
-  if (!Number.isInteger(value) || value <= 0) {
-    throw new Error("QUOTA_TOKENS_PER_PERIOD must be a positive integer");
-  }
-  return value;
-}
-
-function requireEnv(name: string): string {
-  const value = Bun.env[name];
-  if (value === undefined || value === "") {
-    throw new Error(`missing environment variable ${name}`);
-  }
-  return value;
-}
 
 const log = createFileLogSink(Bun.env.WHATSAPP_LOG_FILE ?? "logs/whatsapp-outbox.log");
 
-const mongo = new MongoClient(requireEnv("MONGO_URI"));
+const mongo = new MongoClient(requireEnv(Bun.env, "MONGO_URI"));
 await mongo.connect();
 const repository = new MongoChatHistoryRepository(mongo.db().collection("chats"));
 await repository.ensureIndexes();
@@ -86,23 +42,30 @@ if (queues.length === 0) {
 }
 const usage = new MongoUsageRepository(mongo.db().collection("usage"));
 await usage.ensureIndexes();
+const anthropic = new Anthropic({ apiKey: requireEnv(Bun.env, "ANTHROPIC_API_KEY") });
+const model = Bun.env.ANTHROPIC_MODEL ?? "claude-haiku-5-5";
 const harness = createHarness({
   repository,
   tenants: tenantRepository,
   usage,
-  quota: { limitTokens: quotaLimit(), reserveOutputTokens: MAX_OUTPUT_TOKENS },
-  inference: new AnthropicInference(
-    new Anthropic({ apiKey: requireEnv("ANTHROPIC_API_KEY") }).messages,
-    { model: Bun.env.ANTHROPIC_MODEL ?? "claude-haiku-5-5", maxTokens: MAX_OUTPUT_TOKENS },
-  ),
+  quota: {
+    limitTokens: positiveIntegerEnv(Bun.env, "QUOTA_TOKENS_PER_PERIOD", PLACEHOLDER_QUOTA_TOKENS),
+    reserveOutputTokens: MAX_OUTPUT_TOKENS,
+  },
+  inference: new AnthropicInference(anthropic.messages, { model, maxTokens: MAX_OUTPUT_TOKENS }),
   sender: new FakeWhatsappSender(log),
-  summarizer: new AnthropicSummarizer(
-    new Anthropic({ apiKey: requireEnv("ANTHROPIC_API_KEY") }).messages,
-    { model: Bun.env.ANTHROPIC_MODEL ?? "claude-haiku-5-5", maxTokens: SUMMARY_MAX_TOKENS },
+  summarizer: new AnthropicSummarizer(anthropic.messages, { model, maxTokens: SUMMARY_MAX_TOKENS }),
+  compactionThresholdBytes: positiveIntegerEnv(
+    Bun.env,
+    "COMPACTION_THRESHOLD_BYTES",
+    PLACEHOLDER_COMPACTION_THRESHOLD_BYTES,
   ),
-  compactionThresholdBytes: compactionThresholdBytes(),
   forcedCut: {
-    maxEntries: compactionMaxEntries(),
+    maxEntries: positiveIntegerEnv(
+      Bun.env,
+      "COMPACTION_MAX_ENTRIES",
+      PLACEHOLDER_COMPACTION_MAX_ENTRIES,
+    ),
     onCut: (tenantId, chatId, dropped) => {
       void log.write({ event: "forced-cut", tenantId, chatId, dropped });
     },

@@ -1,17 +1,10 @@
 import { GetQueueAttributesCommand, GetQueueUrlCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { MongoClient } from "mongodb";
 import { type QueueResolver, seedDevTenant } from "./infra/dev-tenant-seed.ts";
+import { requireEnv } from "./infra/env.ts";
 
 /** Development CLI: `bun run seed:dev`. Requires MONGO_URI, SQS_ENDPOINT and AWS_REGION. */
 const DEFAULT_QUEUE_NAME = "harness-client-a.fifo";
-
-function requireEnv(name: string): string {
-  const value = Bun.env[name];
-  if (value === undefined || value === "") {
-    throw new Error(`missing environment variable ${name}`);
-  }
-  return value;
-}
 
 function sqsResolver(sqs: SQSClient): QueueResolver {
   return {
@@ -28,13 +21,16 @@ function sqsResolver(sqs: SQSClient): QueueResolver {
   };
 }
 
-const mongo = new MongoClient(requireEnv("MONGO_URI"));
+const mongo = new MongoClient(requireEnv(Bun.env, "MONGO_URI"));
 await mongo.connect();
 try {
   await seedDevTenant(
     mongo.db().collection("tenants"),
     sqsResolver(
-      new SQSClient({ endpoint: requireEnv("SQS_ENDPOINT"), region: requireEnv("AWS_REGION") }),
+      new SQSClient({
+        endpoint: requireEnv(Bun.env, "SQS_ENDPOINT"),
+        region: requireEnv(Bun.env, "AWS_REGION"),
+      }),
     ),
     Bun.env.DEV_QUEUE_NAME ?? DEFAULT_QUEUE_NAME,
     Date.now(),
