@@ -4,7 +4,7 @@ import { byteSize, hasUnanswered, inConversationOrder } from "./thread.ts";
 export interface CompactionLimits {
   /** Chat size in bytes above which compaction runs even without a backlog (D35, D66). */
   readonly thresholdBytes: number;
-  /** Most entries summarized. Older ones are dropped, oldest first (D61). */
+  /** Most messages and replies kept. Older ones are dropped, oldest first (D61). */
   readonly maxEntries: number;
 }
 
@@ -39,8 +39,19 @@ function buildPlan(
   current: HumanEntry,
   maxEntries: number,
 ): CompactionPlan {
-  // Sorted before the cut: stored order can differ from message time (D31), and the cut must
+  // An earlier summary is not a message waiting for compaction. It is the oldest entry, so counting
+  // it would drop the memory of the whole chat first.
+  const summaries = rest.filter((entry) => entry.role === "summary");
+  const messages = inConversationOrder(rest.filter((entry) => entry.role !== "summary"));
+  // Ordered before the cut: stored order can differ from message time (D31), and the cut must
   // drop the oldest messages, not the first stored ones.
-  const older = inConversationOrder(rest).slice(-maxEntries);
-  return { older, dropped: rest.length - older.length, current };
+  const newest = messages.slice(-maxEntries);
+  // A reply is dropped with its message: alone, it has no question to give it meaning.
+  const cutsPair = newest.length < messages.length && newest[0]?.role === "assistant";
+  const kept = cutsPair ? newest.slice(1) : newest;
+  return {
+    older: inConversationOrder([...summaries, ...kept]),
+    dropped: messages.length - kept.length,
+    current,
+  };
 }

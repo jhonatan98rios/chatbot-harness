@@ -40,4 +40,21 @@ describe("planCompaction", () => {
       current: human("now", 4),
     });
   });
+
+  it("keeps an earlier summary above the cap", () => {
+    const summary: ChatEntry = { role: "summary", text: "past", receivedAt: 1 };
+    const chat = [summary, human("m1", 2), human("m2", 3), human("now", 4)];
+    expect(planCompaction(chat, "now", { ...large, maxEntries: 1 })).toMatchObject({
+      older: [summary, human("m2", 3)],
+      dropped: 1,
+    });
+  });
+
+  it("drops a reply together with its message", () => {
+    const chat = [human("m1", 1), reply("m1", 2), human("m2", 3), human("now", 4)];
+    expect(planCompaction(chat, "now", { ...large, maxEntries: 2 })).toMatchObject({
+      older: [human("m2", 3)],
+      dropped: 2,
+    });
+  });
 });
