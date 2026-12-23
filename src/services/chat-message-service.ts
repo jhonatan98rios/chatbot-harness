@@ -14,7 +14,7 @@ export interface InferenceRequest {
   readonly sentAt: number;
   /** IANA time zone used to show `sentAt` to the model. */
   readonly timeZone: string;
-  /** Whole chat, sorted by `receivedAt` (D31). */
+  /** Whole chat, in conversation order (D31, D68). */
   readonly messages: readonly ThreadMessage[];
 }
 

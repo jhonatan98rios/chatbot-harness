@@ -39,7 +39,7 @@ Failure in storage before step 7 leaves the message unacknowledged: it is redeli
 
 - Messages of one chat are handled one at a time, because the FIFO group is the chat (D41).
 - Messages of different chats and tenants are handled independently. A global limit on simultaneous Haiku calls (`MAX_CONCURRENT_INFERENCES`) is a semaphore. It limits API calls, not local resources.
-- The thread is sorted by `receivedAt`, not by read or write order (D31).
+- The thread is sorted by the Lambda timestamp of the messages, not by read or write order (D31). Each reply goes right after the message it answers (D68).
 - Several harness processes may run (D37). No process holds chat state.
 - The visibility timeout is longer than the worst-case handling time (D48). A redelivery while the first copy is still running would otherwise mark the reply `unconfirmed` by mistake.
 

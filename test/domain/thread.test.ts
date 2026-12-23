@@ -1,6 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import type { ChatEntry } from "../../src/domain/chat-entry.ts";
-import { byteSize, hasUnanswered, sortByTime, toThreadMessages } from "../../src/domain/thread.ts";
+import {
+  byteSize,
+  hasUnanswered,
+  inConversationOrder,
+  toThreadMessages,
+} from "../../src/domain/thread.ts";
 
 const human = (messageId: string, receivedAt: number): ChatEntry => ({
   role: "human",
@@ -18,8 +23,18 @@ const reply = (replyTo: string, receivedAt: number): ChatEntry => ({
 
 describe("thread", () => {
   it("sorts by time and keeps the stored order on a tie", () => {
-    const sorted = sortByTime([human("c", 2), human("a", 1), human("b", 1)]);
+    const sorted = inConversationOrder([human("c", 2), human("a", 1), human("b", 1)]);
     expect(sorted).toEqual([human("a", 1), human("b", 1), human("c", 2)]);
+  });
+
+  it("puts each reply right after its message, even when a later message came first (D68)", () => {
+    const burst = [human("m1", 1), human("m2", 2), reply("m1", 50)];
+    expect(inConversationOrder(burst)).toEqual([human("m1", 1), reply("m1", 50), human("m2", 2)]);
+  });
+
+  it("keeps a reply whose message is gone at its own time", () => {
+    const entries = [human("m2", 3), reply("m1", 2)];
+    expect(inConversationOrder(entries)).toEqual([reply("m1", 2), human("m2", 3)]);
   });
 
   it("labels a summary and sends it as a human turn", () => {

@@ -1,14 +1,33 @@
 import type { ChatEntry } from "./chat-entry.ts";
 import type { ThreadMessage } from "./thread-message.ts";
 
-/** Entries sorted by `receivedAt` (D31). Entries with the same time keep their stored order. */
-export function sortByTime(entries: readonly ChatEntry[]): readonly ChatEntry[] {
-  return entries.toSorted((a, b) => a.receivedAt - b.receivedAt);
+/**
+ * Entries in conversation order: messages sorted by their Lambda timestamp (D31), each reply right
+ * after the message it answers (D68). Messages with the same time keep their stored order.
+ *
+ * A reply's own time is when it was generated. In a burst, that is later than the next messages, so
+ * sorting by it would put the reply to `m1` after `m2` and end the thread with an assistant turn,
+ * which the Messages API rejects.
+ */
+export function inConversationOrder(entries: readonly ChatEntry[]): readonly ChatEntry[] {
+  const sorted = entries.toSorted((a, b) => a.receivedAt - b.receivedAt);
+  const asked = new Set(entries.flatMap((e) => (e.role === "human" ? [e.messageId] : [])));
+  const replies = new Map(
+    entries.flatMap((e) => (e.role === "assistant" ? [[e.replyTo, e] as const] : [])),
+  );
+  return sorted.flatMap((entry): readonly ChatEntry[] => {
+    if (entry.role === "human") {
+      const reply = replies.get(entry.messageId);
+      return reply === undefined ? [entry] : [entry, reply];
+    }
+    // Placed with its message above. A reply whose message is gone keeps its own time.
+    return entry.role === "assistant" && asked.has(entry.replyTo) ? [] : [entry];
+  });
 }
 
-/** The thread as a model reads it: sorted (D31), with summaries labeled as such. */
+/** The thread as a model reads it: in conversation order, with summaries labeled as such. */
 export function toThreadMessages(entries: readonly ChatEntry[]): readonly ThreadMessage[] {
-  return sortByTime(entries).map(toThreadMessage);
+  return inConversationOrder(entries).map(toThreadMessage);
 }
 
 function toThreadMessage(entry: ChatEntry): ThreadMessage {

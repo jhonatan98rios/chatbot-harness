@@ -256,3 +256,19 @@ it("reports in-progress when another copy claims the send first", async () => {
   expect(await service.handle(inbound(), noAck)).toBe("in-progress");
   expect(sender.sent).toHaveLength(0);
 });
+
+it("ends the thread with the message being answered in a burst (D68)", async () => {
+  const { inference, service } = setup();
+  await service.handle(inbound({ messageId: "msg-1", text: "one" }), noAck);
+  // Sent before the reply to msg-1 was generated.
+  await service.handle(
+    inbound({ messageId: "msg-2", text: "two", receivedAt: 1_700_000_001_000 }),
+    noAck,
+  );
+
+  expect(inference.requests[1]?.messages.map((entry) => entry.text)).toEqual([
+    "one",
+    "answer",
+    "two",
+  ]);
+});

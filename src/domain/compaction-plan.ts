@@ -1,5 +1,5 @@
 import type { ChatEntry, HumanEntry } from "./chat-entry.ts";
-import { byteSize, hasUnanswered, sortByTime } from "./thread.ts";
+import { byteSize, hasUnanswered, inConversationOrder } from "./thread.ts";
 
 export interface CompactionLimits {
   /** Chat size in bytes above which compaction runs even without a backlog (D35, D66). */
@@ -41,6 +41,6 @@ function buildPlan(
 ): CompactionPlan {
   // Sorted before the cut: stored order can differ from message time (D31), and the cut must
   // drop the oldest messages, not the first stored ones.
-  const older = sortByTime(rest).slice(-maxEntries);
+  const older = inConversationOrder(rest).slice(-maxEntries);
   return { older, dropped: rest.length - older.length, current };
 }
