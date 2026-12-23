@@ -1,7 +1,8 @@
 import { expect, it } from "bun:test";
 import type { InboundMessage } from "../../src/domain/inbound-message.ts";
 import { InMemoryChatHistoryRepository } from "../../src/repositories/in-memory-chat-history-repository.ts";
-import { ChatMessageService, type Acknowledge } from "../../src/services/chat-message-service.ts";
+import { ChatMessageService } from "../../src/services/chat-message-service.ts";
+import type { Acknowledge } from "../../src/services/inbound-service.ts";
 import { failureOf } from "../support/failure-of.ts";
 import { FakeInference } from "../support/fake-inference.ts";
 import { RecordingReplySender } from "../support/recording-reply-sender.ts";

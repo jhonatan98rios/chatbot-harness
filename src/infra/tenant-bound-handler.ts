@@ -1,5 +1,5 @@
 import type { ProcessOutcome } from "../controllers/sqs-message-controller.ts";
-import type { Acknowledge } from "../services/chat-message-service.ts";
+import type { Acknowledge } from "../services/inbound-service.ts";
 import type { MessageHandler } from "./sqs-poller.ts";
 
 /**

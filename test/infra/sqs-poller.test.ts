@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
 import type { ProcessOutcome } from "../../src/controllers/sqs-message-controller.ts";
-import type { Acknowledge } from "../../src/services/chat-message-service.ts";
+import type { Acknowledge } from "../../src/services/inbound-service.ts";
 import {
   SqsPoller,
   deadLetterUrlFor,

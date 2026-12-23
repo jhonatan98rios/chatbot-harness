@@ -1,4 +1,4 @@
-import type { OutboundReply, ReplySender } from "../services/chat-message-service.ts";
+import type { OutboundReply, ReplySender } from "../services/reply-delivery.ts";
 import type { LogSink } from "./file-log.ts";
 
 /**

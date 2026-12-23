@@ -1,6 +1,6 @@
 import { parseInboundMessage } from "../dtos/inbound-message.dto.ts";
-import type { Acknowledge, HandleOutcome } from "../services/chat-message-service.ts";
-import type { InboundService } from "../services/tenant-gated-service.ts";
+import type { Acknowledge, HandleOutcome } from "../services/inbound-service.ts";
+import type { InboundService } from "../services/inbound-service.ts";
 
 export type ProcessOutcome =
   | { readonly status: HandleOutcome }

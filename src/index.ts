@@ -2,12 +2,10 @@ import { SqsMessageController } from "./controllers/sqs-message-controller.ts";
 import type { ChatHistoryRepository } from "./repositories/chat-history-repository.ts";
 import type { TenantRepository } from "./repositories/tenant-repository.ts";
 import type { UsageRepository } from "./repositories/usage-repository.ts";
-import {
-  ChatMessageService,
-  type Inference,
-  type ReplySender,
-} from "./services/chat-message-service.ts";
-import { type InboundService, TenantGatedService } from "./services/tenant-gated-service.ts";
+import { ChatMessageService, type Inference } from "./services/chat-message-service.ts";
+import type { InboundService } from "./services/inbound-service.ts";
+import type { ReplySender } from "./services/reply-delivery.ts";
+import { TenantGatedService } from "./services/tenant-gated-service.ts";
 import { ChatCompactor, type ForcedCut, type Summarizer } from "./services/chat-compactor.ts";
 
 export const HARNESS_NAME = "bun-harness";

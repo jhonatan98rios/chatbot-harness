@@ -4,6 +4,8 @@ import type { InboundMessage } from "../domain/inbound-message.ts";
 import { estimateTokens } from "../domain/usage.ts";
 import type { ChatHistoryRepository } from "../repositories/chat-history-repository.ts";
 import type { Compactor } from "./chat-compactor.ts";
+import type { Acknowledge, HandleOutcome, InboundService } from "./inbound-service.ts";
+import { ReplyDelivery, type ReplySender } from "./reply-delivery.ts";
 import { QuotaGuard, type QuotaPolicy } from "./quota-guard.ts";
 import type { ThreadMessage } from "../domain/thread-message.ts";
 import { toThreadMessages } from "../domain/thread.ts";
@@ -29,32 +31,6 @@ export interface Inference {
   generateReply(request: InferenceRequest): Promise<InferenceResult>;
 }
 
-export interface OutboundReply {
-  readonly tenantId: string;
-  readonly chatId: string;
-  readonly replyTo: string;
-  readonly text: string;
-}
-
-/** Port for the outbound channel (WhatsApp). Resolves only when the send is accepted. */
-export interface ReplySender {
-  send(reply: OutboundReply): Promise<void>;
-}
-
-/** Deletes the SQS message that carried an inbound message. Called only once it is answered. */
-export type Acknowledge = () => Promise<void>;
-
-/**
- * - `answered`: the reply was sent now and the SQS message was acknowledged.
- * - `already-answered`: a previous delivery was final; the SQS message was acknowledged.
- * - `unconfirmed`: a previous send had an unknown outcome; it is marked and not sent again.
- * - `in-progress`: another copy is being stored right now. Not acknowledged here.
- * - `discarded`: tenant not active. Acknowledged, nothing stored (gateway, D59).
- * - `stored`: billing not active. Human message stored, no reply, acknowledged (gateway, D59).
- */
-export type HandleOutcome =
-  "answered" | "already-answered" | "unconfirmed" | "in-progress" | "discarded" | "stored";
-
 /** Ports and settings of the message service. */
 export interface ChatMessageDeps {
   readonly repository: ChatHistoryRepository;
@@ -79,11 +55,13 @@ export interface ChatMessageDeps {
  * A failure before the acknowledgement leaves the SQS message in the queue; on redelivery
  * the stored state decides what happens next (no second inference call, no second send).
  */
-export class ChatMessageService {
+export class ChatMessageService implements InboundService {
   private readonly quota: QuotaGuard;
+  private readonly delivery: ReplyDelivery;
 
   constructor(private readonly deps: ChatMessageDeps) {
     this.quota = new QuotaGuard(deps.quota);
+    this.delivery = new ReplyDelivery(deps.repository, deps.sender);
   }
 
   async handle(message: InboundMessage, acknowledge: Acknowledge): Promise<HandleOutcome> {
@@ -91,7 +69,7 @@ export class ChatMessageService {
     const stored = await this.deps.repository.findChat(tenantId, chatId);
     const reply = stored.find((entry) => isReplyTo(entry, messageId));
     if (reply !== undefined) {
-      return this.resume(tenantId, chatId, reply, acknowledge);
+      return this.delivery.resume({ tenantId, chatId, reply }, acknowledge);
     }
     const thread = await this.storeHuman(message, stored);
     if (thread === undefined) {
@@ -138,7 +116,7 @@ export class ChatMessageService {
     if ((await this.deps.repository.appendReplyIfAbsent(tenantId, chatId, pending)) === "exists") {
       return "in-progress";
     }
-    return this.send(tenantId, chatId, pending, acknowledge);
+    return this.delivery.send({ tenantId, chatId, reply: pending }, acknowledge);
   }
 
   /**
@@ -188,48 +166,6 @@ export class ChatMessageService {
       timeZone: await this.deps.repository.findTimeZone(tenantId),
       messages: toThreadMessages(thread),
     };
-  }
-
-  /** Resumes a stored reply from its delivery state. Inference is never called here. */
-  private async resume(
-    tenantId: string,
-    chatId: string,
-    reply: AssistantEntry,
-    acknowledge: Acknowledge,
-  ): Promise<HandleOutcome> {
-    if (reply.delivery === "pending") {
-      return this.send(tenantId, chatId, reply, acknowledge);
-    }
-    if (reply.delivery === "sending") {
-      // Outcome unknown: the previous attempt may have reached WhatsApp. Never send again (D46).
-      await this.deps.repository.moveDelivery(
-        { tenantId, chatId, replyTo: reply.replyTo },
-        "sending",
-        "unconfirmed",
-      );
-      await acknowledge();
-      return "unconfirmed";
-    }
-    await acknowledge();
-    return "already-answered";
-  }
-
-  private async send(
-    tenantId: string,
-    chatId: string,
-    reply: AssistantEntry,
-    acknowledge: Acknowledge,
-  ): Promise<HandleOutcome> {
-    const ref = { tenantId, chatId, replyTo: reply.replyTo };
-    const claimed = await this.deps.repository.moveDelivery(ref, "pending", "sending");
-    if (!claimed) {
-      return "in-progress";
-    }
-    // If send rejects, the state stays `sending` and the message is not acknowledged.
-    await this.deps.sender.send({ tenantId, chatId, replyTo: reply.replyTo, text: reply.text });
-    await this.deps.repository.moveDelivery(ref, "sending", "sent");
-    await acknowledge();
-    return "answered";
   }
 }
 

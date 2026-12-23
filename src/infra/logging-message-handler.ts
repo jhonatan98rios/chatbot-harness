@@ -2,7 +2,7 @@ import { parseInboundMessage } from "../dtos/inbound-message.dto.ts";
 import type { MessageHandler } from "./sqs-poller.ts";
 import type { ChatHistoryRepository } from "../repositories/chat-history-repository.ts";
 import type { LogSink } from "./file-log.ts";
-import type { Acknowledge } from "../services/chat-message-service.ts";
+import type { Acknowledge } from "../services/inbound-service.ts";
 import type { ProcessOutcome } from "../controllers/sqs-message-controller.ts";
 
 /**

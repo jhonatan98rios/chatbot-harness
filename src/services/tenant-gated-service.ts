@@ -3,12 +3,7 @@ import { toHumanEntry } from "../domain/chat-entry.ts";
 import type { InboundMessage } from "../domain/inbound-message.ts";
 import type { ChatHistoryRepository } from "../repositories/chat-history-repository.ts";
 import type { TenantRepository } from "../repositories/tenant-repository.ts";
-import type { Acknowledge, HandleOutcome } from "./chat-message-service.ts";
-
-/** Anything that handles one inbound message. ChatMessageService satisfies it. */
-export interface InboundService {
-  handle(message: InboundMessage, acknowledge: Acknowledge): Promise<HandleOutcome>;
-}
+import type { Acknowledge, HandleOutcome, InboundService } from "./inbound-service.ts";
 
 /**
  * Gateway that runs before the message service (tenants.md §6, D59).

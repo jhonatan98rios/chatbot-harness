@@ -1,4 +1,4 @@
-import type { OutboundReply, ReplySender } from "../../src/services/chat-message-service.ts";
+import type { OutboundReply, ReplySender } from "../../src/services/reply-delivery.ts";
 
 /**
  * Test double of ReplySender. Keeps every sent reply in order.
