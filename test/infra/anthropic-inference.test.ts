@@ -128,6 +128,29 @@ describe("AnthropicSummarizer", () => {
     expect(JSON.stringify(api.calls)).toContain("Summarize");
   });
 
+  it("sends one user turn, even when the chat starts or ends with a reply", async () => {
+    const api = new FakeMessagesApi([{ type: "text", text: "Resumo." }]);
+    const summarizer = new AnthropicSummarizer(api, { model: "m", maxTokens: 256 });
+
+    await summarizer.summarize([
+      { role: "assistant", text: "tudo bem?" },
+      { role: "human", text: "sim" },
+      { role: "assistant", text: "ok" },
+    ]);
+
+    expect(api.calls).toMatchObject([
+      {
+        messages: [
+          {
+            role: "user",
+            content:
+              "<conversation>\nAssistant: tudo bem?\n\nCustomer: sim\n\nAssistant: ok\n</conversation>",
+          },
+        ],
+      },
+    ]);
+  });
+
   it("rejects when the model returns no text", async () => {
     const summarizer = new AnthropicSummarizer(new FakeMessagesApi([]), {
       model: "m",

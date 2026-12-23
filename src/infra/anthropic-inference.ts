@@ -88,6 +88,17 @@ const SUMMARY_SYSTEM_PROMPT =
   "Keep facts, names, orders, prices, dates, open requests and decisions. " +
   "Write the summary in the language of the conversation, in plain text, as short as possible.";
 
+/**
+ * The conversation as one user turn. Sent as real turns, a chat that ends with a reply would be
+ * rejected by the Messages API, and one that ends with a question would invite an answer to it.
+ */
+function toTranscript(messages: readonly ThreadMessage[]): string {
+  const lines = messages.map(
+    ({ role, text }) => `${role === "human" ? "Customer" : "Assistant"}: ${text}`,
+  );
+  return `<conversation>\n${lines.join("\n\n")}\n</conversation>`;
+}
+
 export interface AnthropicSummarizerOptions {
   readonly model: string;
   readonly maxTokens: number;
@@ -111,7 +122,7 @@ export class AnthropicSummarizer implements Summarizer {
       model: this.options.model,
       max_tokens: this.options.maxTokens,
       system: SUMMARY_SYSTEM_PROMPT,
-      messages: toTurns(messages),
+      messages: [{ role: "user", content: toTranscript(messages) }],
     });
     const text = response.content
       .flatMap((block) => (block.type === "text" && block.text !== undefined ? [block.text] : []))
