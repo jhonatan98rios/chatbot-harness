@@ -15,15 +15,20 @@ interface Block {
 /** Records the params of each call and answers with `content`. */
 class FakeMessagesApi implements MessagesApi {
   readonly calls: unknown[] = [];
-  constructor(private readonly content: readonly Block[]) {}
+  constructor(
+    private readonly content: readonly Block[],
+    private readonly stopReason = "end_turn",
+  ) {}
 
   create(params: unknown): Promise<{
     readonly content: readonly Block[];
+    readonly stop_reason: string;
     readonly usage: { readonly input_tokens: number; readonly output_tokens: number };
   }> {
     this.calls.push(params);
     return Promise.resolve({
       content: this.content,
+      stop_reason: this.stopReason,
       usage: { input_tokens: 10, output_tokens: 5 },
     });
   }
@@ -158,5 +163,12 @@ describe("AnthropicSummarizer", () => {
     });
     const error = await failureOf(summarizer.summarize([{ role: "human", text: "oi" }]));
     expect(error instanceof Error ? error.message : "").toBe("Anthropic returned no summary text");
+  });
+
+  it.each(["max_tokens", "refusal"])("rejects a summary stopped by %s", async (stopReason) => {
+    const api = new FakeMessagesApi([{ type: "text", text: "Resumo parc" }], stopReason);
+    const summarizer = new AnthropicSummarizer(api, { model: "m", maxTokens: 1 });
+    const error = await failureOf(summarizer.summarize([{ role: "human", text: "oi" }]));
+    expect(error instanceof Error ? error.message : "").toContain(stopReason);
   });
 });

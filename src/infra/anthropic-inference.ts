@@ -7,17 +7,29 @@ import type {
 import type { ThreadMessage } from "../domain/thread-message.ts";
 import type { Summarizer } from "../services/chat-compactor.ts";
 
+/** The part of a Messages API response this adapter reads. */
+interface MessageResponse {
+  readonly content: readonly { readonly type: string; readonly text?: string }[];
+  readonly stop_reason: string | null;
+  readonly usage: { readonly input_tokens: number; readonly output_tokens: number };
+}
+
 /** The part of the Anthropic SDK client this adapter uses. Injected, so tests need no network. */
 export interface MessagesApi {
-  create(params: Anthropic.MessageCreateParamsNonStreaming): Promise<{
-    readonly content: readonly { readonly type: string; readonly text?: string }[];
-    readonly usage: { readonly input_tokens: number; readonly output_tokens: number };
-  }>;
+  create(params: Anthropic.MessageCreateParamsNonStreaming): Promise<MessageResponse>;
 }
 
 export interface AnthropicInferenceOptions {
   readonly model: string;
   readonly maxTokens: number;
+}
+
+/** Text blocks joined and trimmed. Empty when there is none. */
+function textOf(response: MessageResponse): string {
+  return response.content
+    .flatMap((block) => (block.type === "text" && block.text !== undefined ? [block.text] : []))
+    .join("")
+    .trim();
 }
 
 /** Current date, weekday and time in the given time zone, e.g. "Saturday, 2026-12-19 14:32 (America/Sao_Paulo)". */
@@ -54,10 +66,7 @@ export class AnthropicInference implements Inference {
       system: `${request.systemPrompt}\nCurrent date and time: ${describeMoment(request.sentAt, request.timeZone)}.`,
       messages: toTurns(request.messages),
     });
-    const text = response.content
-      .flatMap((block) => (block.type === "text" && block.text !== undefined ? [block.text] : []))
-      .join("")
-      .trim();
+    const text = textOf(response);
     if (text === "") {
       throw new Error("Anthropic returned no text content");
     }
@@ -124,10 +133,12 @@ export class AnthropicSummarizer implements Summarizer {
       system: SUMMARY_SYSTEM_PROMPT,
       messages: [{ role: "user", content: toTranscript(messages) }],
     });
-    const text = response.content
-      .flatMap((block) => (block.type === "text" && block.text !== undefined ? [block.text] : []))
-      .join("")
-      .trim();
+    // The summary replaces the chat for good. One cut at `max_tokens`, or a refusal, would lose
+    // history, so it counts as a failed call and the chat is kept (D14).
+    if (response.stop_reason !== "end_turn") {
+      throw new Error(`Anthropic stopped the summary early: ${String(response.stop_reason)}`);
+    }
+    const text = textOf(response);
     if (text === "") {
       throw new Error("Anthropic returned no summary text");
     }
