@@ -62,7 +62,7 @@ it("does not compact when there is no quota, and no model call is made", async (
     { role: "human", messageId: "m1", text: "blocked", receivedAt: 1 },
   ]);
 
-  expect(await service.handle(inbound("m2", 2), noAck)).toBe("stored");
+  expect(await service.handle(inbound("m2", 2), noAck)).toBe("stored-no-quota");
   expect(summarizer.calls).toHaveLength(0);
 });
 
@@ -97,7 +97,7 @@ it("does not answer past the quota when compaction fails and the whole chat does
   const { repository, inference, service, quota } = setup(20_000, new FakeSummarizer("s", true));
   await repository.replaceChat("t", "c", hugeBacklog);
 
-  expect(await service.handle(inbound("m1", 100), noAck)).toBe("stored");
+  expect(await service.handle(inbound("m1", 100), noAck)).toBe("stored-no-quota");
   expect(inference.requests).toHaveLength(0);
   expect(await quota.usage.consumed("t", periodFor(NOW))).toBe(0);
 });

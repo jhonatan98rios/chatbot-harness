@@ -93,7 +93,7 @@ describe("TenantGatedService", () => {
       { ...tenant, billingStatus: "past_due" },
     ]);
     const { ack, count } = countingAck();
-    expect(await service.handle(message(), ack)).toBe("stored");
+    expect(await service.handle(message(), ack)).toBe("stored-no-billing");
     expect(count()).toBe(1);
     expect(await repository.findChat("tenant-a", "chat-1")).toEqual([
       { role: "human", messageId: "msg-1", text: "hello", receivedAt: 1_700_000_000_000 },
@@ -154,7 +154,7 @@ describe("TenantGatedService append failures", () => {
     );
     const { ack, count } = countingAck();
     await failureOf(service.handle(message(), ack));
-    expect(await service.handle(message(), ack)).toBe("stored");
+    expect(await service.handle(message(), ack)).toBe("stored-no-billing");
     expect(count()).toBe(1);
     expect(await repository.findChat("tenant-a", "chat-1")).toHaveLength(1);
   });

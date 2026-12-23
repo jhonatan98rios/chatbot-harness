@@ -49,7 +49,7 @@ it("without quota: stores the message, does not call inference or send, and ackn
     return Promise.resolve();
   };
 
-  expect(await svc.handle(message, ack)).toBe("stored");
+  expect(await svc.handle(message, ack)).toBe("stored-no-quota");
   expect(acked).toBe(1);
   expect(inference.requests).toHaveLength(0);
   expect(sender.sent).toHaveLength(0);

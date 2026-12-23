@@ -27,7 +27,7 @@ export class TenantGatedService implements InboundService {
       const entry = toHumanEntry(message);
       await this.repository.appendHumanIfAbsent(message.tenantId, message.chatId, entry);
       await acknowledge();
-      return "stored";
+      return "stored-no-billing";
     }
     return this.inner.handle(message, acknowledge);
   }

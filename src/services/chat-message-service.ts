@@ -104,7 +104,7 @@ export class ChatMessageService implements InboundService {
     const result = await this.generate(message, thread);
     if (result === undefined) {
       await acknowledge();
-      return "stored";
+      return "stored-no-quota";
     }
     const pending: AssistantEntry = {
       role: "assistant",
