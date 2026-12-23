@@ -170,12 +170,11 @@ export class ChatMessageService {
     );
     return this.quota.run(tenantId, request.sentAt, projected, async (raiseTo) => {
       // Compaction runs only with quota, and its model calls are not charged (D60, D63).
-      const compacted = await compactor.compact(tenantId, chatId, thread, plan);
-      if (compacted !== undefined) {
-        return inference.generateReply({ ...request, messages: toThreadMessages(compacted) });
-      }
-      // The chat was kept whole (D14), so the projection no longer covers the request.
-      return (await raiseTo(wholeTokens)) ? inference.generateReply(request) : undefined;
+      const { entries, summarized } = await compactor.compact(tenantId, chatId, thread, plan);
+      const compacted = { ...request, messages: toThreadMessages(entries) };
+      // Without a summary the chat is still long (D14, D61), so the projection may not cover it.
+      const covered = summarized || (await raiseTo(requestTokens(compacted)));
+      return covered ? inference.generateReply(compacted) : undefined;
     });
   }
 

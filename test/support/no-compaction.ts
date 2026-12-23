@@ -4,5 +4,5 @@ import type { Compactor } from "../../src/services/chat-compactor.ts";
 export const noCompaction: Compactor = {
   maxSummaryTokens: 0,
   plan: () => undefined,
-  compact: () => Promise.resolve(undefined),
+  compact: (_tenantId, _chatId, entries) => Promise.resolve({ entries, summarized: false }),
 };

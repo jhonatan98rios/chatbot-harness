@@ -37,7 +37,7 @@ async function compactIn(
 ): Promise<readonly ChatEntry[]> {
   const plan = compactor.plan(chat, currentMessageId);
   if (plan === undefined) return chat;
-  return (await compactor.compact(tenantId, chatId, chat, plan)) ?? chat;
+  return (await compactor.compact(tenantId, chatId, chat, plan)).entries;
 }
 
 describe("ChatCompactor", () => {
@@ -102,6 +102,27 @@ describe("ChatCompactor forced cut", () => {
     expect(summarizer.calls[0]).toEqual([{ role: "human", text: "text m2" }]);
     expect(result.map((entry) => entry.role)).toEqual(["summary", "human"]);
     expect(cuts).toEqual([["t1", "c1", 2]]);
+  });
+});
+
+describe("ChatCompactor forced cut without a summary (D69)", () => {
+  it.each([
+    ["the model call fails", new FakeSummarizer("s", true)],
+    ["the summary is not smaller", new FakeSummarizer("x".repeat(10_000))],
+  ])("still drops the oldest messages when %s", async (_reason, summarizer) => {
+    const repository = new InMemoryChatHistoryRepository();
+    const cuts: number[] = [];
+    const compactor = new ChatCompactor(repository, summarizer, 0, {
+      maxEntries: 1,
+      onCut: (_tenantId, _chatId, dropped) => cuts.push(dropped),
+    });
+    await repository.replaceChat("t", "c", backlogChat);
+
+    const result = await compactIn(compactor, backlogChat, "m3");
+
+    expect(result).toEqual([human("m2", 3), human("m3", 4)]);
+    expect(await repository.findChat("t", "c")).toEqual(result);
+    expect(cuts).toEqual([2]);
   });
 });
 

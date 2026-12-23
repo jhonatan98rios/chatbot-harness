@@ -11,6 +11,13 @@ export interface Summarizer {
   summarize(messages: readonly ThreadMessage[]): Promise<string>;
 }
 
+/** The chat to answer from after compaction ran. */
+export interface CompactionResult {
+  readonly entries: readonly ChatEntry[];
+  /** False when no summary was stored: the chat was kept whole (D14) or only cut (D61). */
+  readonly summarized: boolean;
+}
+
 /**
  * Compacts a chat before it is answered. Planning is separate from running, because the quota
  * reservation depends on the plan and compaction must not run without quota (D60).
@@ -19,13 +26,13 @@ export interface Compactor {
   readonly maxSummaryTokens: number;
   /** Undefined when the chat does not need compaction. */
   plan(entries: readonly ChatEntry[], currentMessageId: string): CompactionPlan | undefined;
-  /** Runs the plan. Returns the new entries, or undefined when the chat was kept as it is (D14). */
+  /** Runs the plan and stores the result. */
   compact(
     tenantId: string,
     chatId: string,
     entries: readonly ChatEntry[],
     plan: CompactionPlan,
-  ): Promise<readonly ChatEntry[] | undefined>;
+  ): Promise<CompactionResult>;
 }
 
 /** Defense for extreme backlogs (D61). Older entries beyond `maxEntries` are dropped, oldest first. */
@@ -40,8 +47,9 @@ export interface ForcedCut {
  * `planCompaction` decides when and what. This class runs the plan: the older entries are
  * summarized by the model and the chat is replaced by `[summary, current message]`.
  *
- * The result is accepted only if it is strictly smaller than the chat (D14). If the model call
- * fails, or the result is not smaller, the chat is kept as it is.
+ * The summary is accepted only if it is strictly smaller than the chat (D14). If the model call
+ * fails, or the result is not smaller, the chat is kept as it is, unless it is above the forced cut:
+ * then the oldest messages are dropped anyway (D61, D69).
  */
 export class ChatCompactor implements Compactor {
   constructor(
@@ -67,16 +75,20 @@ export class ChatCompactor implements Compactor {
     chatId: string,
     entries: readonly ChatEntry[],
     plan: CompactionPlan,
-  ): Promise<readonly ChatEntry[] | undefined> {
-    const compacted = await this.summarize(plan);
-    if (compacted === undefined || byteSize(compacted) >= byteSize(entries)) {
-      return undefined;
+  ): Promise<CompactionResult> {
+    const summary = await this.summarize(plan);
+    const summarized = summary !== undefined && byteSize(summary) < byteSize(entries);
+    if (!summarized && plan.dropped === 0) {
+      return { entries, summarized };
     }
+    // The cut protects the chat document and the model context, so it cannot depend on a model
+    // call that is most likely to fail exactly when the chat is too large.
+    const compacted = summarized ? summary : [...plan.older, plan.current];
     await this.repository.replaceChat(tenantId, chatId, compacted);
     if (plan.dropped > 0) {
       this.forcedCut?.onCut(tenantId, chatId, plan.dropped);
     }
-    return compacted;
+    return { entries: compacted, summarized };
   }
 
   /** Model summary of the older entries plus the current message. Undefined when the call fails. */
