@@ -1,14 +1,11 @@
 import type { AssistantEntry, ChatEntry, HumanEntry } from "../domain/chat-entry.ts";
-import { toHumanEntry } from "../domain/chat-entry.ts";
-import type { InboundMessage } from "../domain/inbound-message.ts";
 import { estimateTokens } from "../domain/usage.ts";
 import type { ChatHistoryRepository } from "../repositories/chat-history-repository.ts";
 import type { Compactor } from "./chat-compactor.ts";
-import type { Acknowledge, HandleOutcome, InboundService } from "./inbound-service.ts";
 import { ReplyDelivery, type ReplySender } from "./reply-delivery.ts";
 import { QuotaGuard, type QuotaPolicy } from "./quota-guard.ts";
 import type { ThreadMessage } from "../domain/thread-message.ts";
-import { toThreadMessages } from "../domain/thread.ts";
+import { messagesToAnswer, toThreadMessages } from "../domain/thread.ts";
 
 export interface InferenceRequest {
   readonly systemPrompt: string;
@@ -31,8 +28,8 @@ export interface Inference {
   generateReply(request: InferenceRequest): Promise<InferenceResult>;
 }
 
-/** Ports and settings of the message service. */
-export interface ChatMessageDeps {
+/** Ports and settings of the reply service. */
+export interface ChatReplyDeps {
   readonly repository: ChatHistoryRepository;
   readonly inference: Inference;
   readonly sender: ReplySender;
@@ -41,82 +38,73 @@ export interface ChatMessageDeps {
   readonly compactor: Compactor;
 }
 
+/** A chat to answer. Unanswered messages older than `pendingSince` are backlog (D60, D71). */
+export interface DueChat {
+  readonly tenantId: string;
+  readonly chatId: string;
+  readonly pendingSince: number;
+}
+
 /**
- * Answers one inbound message through the repository, the inference port and the sender port.
- * Nothing is kept in memory after `handle` returns.
- *
- * 1. Read the chat. If a reply exists for this message, resume from its delivery state.
- * 2. Otherwise store the human entry if absent. Reserve quota for the call, sized for the compacted
- *    chat when compaction is planned. Without quota, acknowledge and stop: the message is stored,
- *    not answered (D59).
- * 3. Compact the chat if planned, call inference, record the actual tokens, store the reply as
- *    `pending`, send it, mark it `sent`, acknowledge. If compaction or inference fails, the
- *    reservation is returned (D62).
- * A failure before the acknowledgement leaves the SQS message in the queue; on redelivery
- * the stored state decides what happens next (no second inference call, no second send).
+ * - `answered`: one reply to all the pending messages was sent.
+ * - `nothing-pending`: every message already had a reply.
+ * - `no-quota`: quota exhausted. The messages stay stored, without a reply (D59, D60).
+ * - `in-progress`: another worker is answering the chat. Check it again later.
  */
-export class ChatMessageService implements InboundService {
+export type ReplyOutcome = "answered" | "nothing-pending" | "no-quota" | "in-progress";
+
+/**
+ * Answers the pending messages of one chat with a single reply (D71), through the repository, the
+ * inference port and the sender port. Nothing is kept in memory after `reply` returns.
+ *
+ * 1. Read the chat. Finish any reply an earlier attempt left `pending` or `sending` (D46).
+ * 2. Reserve quota for the call, sized for the compacted chat when compaction is planned. Without
+ *    quota, stop: the messages are stored, not answered (D59).
+ * 3. Compact the chat if planned, call inference, record the actual tokens, store the reply as
+ *    `pending` with the messages it answers, send it, mark it `sent`. If compaction or inference
+ *    fails, the reservation is returned (D62).
+ * It rejects on failure and can be called again: the stored state decides what is left to do (no
+ * second inference call for a stored reply, no second send).
+ */
+export class ChatReplyService {
   private readonly quota: QuotaGuard;
   private readonly delivery: ReplyDelivery;
 
-  constructor(private readonly deps: ChatMessageDeps) {
+  constructor(private readonly deps: ChatReplyDeps) {
     this.quota = new QuotaGuard(deps.quota);
     this.delivery = new ReplyDelivery(deps.repository, deps.sender);
   }
 
-  async handle(message: InboundMessage, acknowledge: Acknowledge): Promise<HandleOutcome> {
-    const { tenantId, chatId, messageId } = message;
-    const stored = await this.deps.repository.findChat(tenantId, chatId);
-    const reply = stored.find((entry) => isReplyTo(entry, messageId));
-    if (reply !== undefined) {
-      return this.delivery.resume({ tenantId, chatId, reply }, acknowledge);
+  async reply(chat: DueChat): Promise<ReplyOutcome> {
+    const { tenantId, chatId, pendingSince } = chat;
+    const { repository } = this.deps;
+    const thread = await repository.findChat(tenantId, chatId);
+    for (const entry of thread) {
+      if (entry.role !== "assistant") continue;
+      if (!(await this.delivery.resume({ tenantId, chatId, reply: entry }))) return "in-progress";
     }
-    const thread = await this.storeHuman(message, stored);
-    if (thread === undefined) {
-      return "in-progress";
+    const current = messagesToAnswer(thread, pendingSince);
+    const last = current.at(-1);
+    if (last === undefined) {
+      return "nothing-pending";
     }
-    return this.answer(message, thread, acknowledge);
-  }
-
-  /** Stores the human entry unless it is there. Returns the thread, or undefined on a lost race. */
-  private async storeHuman(
-    message: InboundMessage,
-    stored: readonly ChatEntry[],
-  ): Promise<readonly ChatEntry[] | undefined> {
-    const { tenantId, chatId, messageId } = message;
-    if (stored.some((entry) => isHumanWith(entry, messageId))) {
-      return stored;
-    }
-    const entry = toHumanEntry(message);
-    if ((await this.deps.repository.appendHumanIfAbsent(tenantId, chatId, entry)) === "exists") {
-      return undefined;
-    }
-    return [...stored, entry];
-  }
-
-  /** Generates, stores and sends the reply. Without quota, acknowledges the stored message (D59). */
-  private async answer(
-    message: InboundMessage,
-    thread: readonly ChatEntry[],
-    acknowledge: Acknowledge,
-  ): Promise<HandleOutcome> {
-    const { tenantId, chatId, messageId } = message;
-    const result = await this.generate(message, thread);
+    const result = await this.generate(chat, thread, current);
     if (result === undefined) {
-      await acknowledge();
-      return "stored-no-quota";
+      return "no-quota";
     }
     const pending: AssistantEntry = {
       role: "assistant",
-      replyTo: messageId,
+      replyTo: last.messageId,
+      answers: current.map((entry) => entry.messageId),
       text: result.text,
       receivedAt: this.deps.now(),
       delivery: "pending",
     };
-    if ((await this.deps.repository.appendReplyIfAbsent(tenantId, chatId, pending)) === "exists") {
+    if ((await repository.appendReplyIfAbsent(tenantId, chatId, pending)) === "exists") {
       return "in-progress";
     }
-    return this.delivery.send({ tenantId, chatId, reply: pending }, acknowledge);
+    const sent = await this.delivery.send({ tenantId, chatId, reply: pending });
+    return sent ? "answered" : "in-progress";
   }
 
   /**
@@ -127,20 +115,20 @@ export class ChatMessageService implements InboundService {
    * compacted, so it would never be answered (D60).
    */
   private async generate(
-    message: InboundMessage,
+    { tenantId, chatId }: DueChat,
     thread: readonly ChatEntry[],
+    current: readonly HumanEntry[],
   ): Promise<InferenceResult | undefined> {
-    const { tenantId, chatId, messageId } = message;
     const { compactor, inference } = this.deps;
     const request = await this.buildRequest(tenantId, thread);
-    const plan = compactor.plan(thread, messageId);
+    const plan = compactor.plan(thread, current);
     const wholeTokens = requestTokens(request);
     if (plan === undefined) {
       return this.quota.run(tenantId, request.sentAt, wholeTokens, () =>
         inference.generateReply(request),
       );
     }
-    const currentOnly = { ...request, messages: toThreadMessages([plan.current]) };
+    const currentOnly = { ...request, messages: toThreadMessages(current) };
     // The minimum keeps a small backlog from being refused for a summary larger than itself.
     const projected = Math.min(
       wholeTokens,
@@ -167,14 +155,6 @@ export class ChatMessageService implements InboundService {
       messages: toThreadMessages(thread),
     };
   }
-}
-
-function isReplyTo(entry: ChatEntry, messageId: string): entry is AssistantEntry {
-  return entry.role === "assistant" && entry.replyTo === messageId;
-}
-
-function isHumanWith(entry: ChatEntry, messageId: string): entry is HumanEntry {
-  return entry.role === "human" && entry.messageId === messageId;
 }
 
 function requestTokens(request: InferenceRequest): number {

@@ -11,41 +11,49 @@ WhatsApp → Lambda → SQS FIFO (one queue per tenant, group = chatId) → Bun 
 ```
 
 - **Lambda** (outside this repo): receives the WhatsApp webhook, identifies tenant and chat, stamps the message with its timestamp, and publishes to the tenant's queue with `MessageGroupId = chatId`.
-- **SQS FIFO:** one queue per tenant. One message per chat is in flight at a time (D41). A message is deleted only when its reply is final (D25). Invalid messages go to a dead-letter queue (D29). Redeliveries are capped (D30).
-- **Harness:** stateless. Per message it reads the chat from MongoDB, stores the human entry, calls Haiku with the whole thread when no reply exists yet, stores the reply, sends it, records the delivery state, and deletes the SQS message (D39).
+- **SQS FIFO:** one queue per tenant. It keeps each chat in order until its messages are stored (D41). A message is deleted once it is stored (D25). Invalid messages go to a dead-letter queue (D29). Redeliveries are capped (D30).
+- **Harness:** stateless (D39), in two independent halves that share only MongoDB (D71). The **intake** stores each message, schedules the reply of its chat, and deletes the SQS message. The **replier** looks for chats that have been quiet long enough, and answers all their pending messages with one Haiku call and one send.
 
-## 2. Handling one message
+## 2. From message to reply
 
-Let `M` be the inbound message, with `messageId` as its key.
+### Intake, per SQS message
 
 1. The poller receives one SQS message.
 2. The controller decodes and validates the body with zod. Invalid input goes to the dead-letter queue (D29).
-3. The gateway checks the tenant (D59): not active is discarded, billing not active is stored without a reply. Otherwise the service reads the chat document by `(tenantId, chatId)`.
-4. **Reply exists** (an assistant entry with `replyTo = M.messageId`):
-   - `delivery` is `sent`, `unconfirmed`, or `rejected`: acknowledge, done.
-   - `delivery` is `sending`: set it to `unconfirmed` (conditional), acknowledge. Do not send (D46).
-   - `delivery` is `pending`: go to step 7 with the stored text. Haiku is not called (D45).
-5. **No reply yet.** Append the human entry for `M` if absent (conditional, D42). If another copy is being stored, stop without acknowledging.
-6. Plan compaction, reserve quota, and compact if planned (section 8). Without quota, acknowledge and stop: `M` stays stored (D60). Build the thread: all entries of the chat, including `M`, in conversation order (D31, D68). Call Haiku (D2). On failure, stop without acknowledging (D44). Store the assistant entry with `replyTo = M.messageId`, `delivery = pending`, as a conditional write. If it already exists, another handler won: stop without acknowledging.
-7. Set `delivery = sending` (conditional from `pending`). Send through the WhatsApp Cloud API. Map the response (D49):
-   - 2xx: set `sent`, acknowledge.
-   - 429: set `pending`, do not acknowledge, redelivery.
-   - other 4xx: set `rejected`, acknowledge, alert.
-   - 5xx, timeout, or network error after the request was sent: set `unconfirmed`, acknowledge, alert.
+3. The gateway checks the tenant (D59). Not active: the message is discarded. Billing not active: it is stored, and no reply is scheduled.
+4. Otherwise one conditional write appends the human entry if absent (D42), sets `replyAt` to now plus the debounce, and sets `pendingSince` if the chat had no schedule (D71). A repeated message changes nothing.
+5. Acknowledge. A failure before this leaves the message in SQS: it is redelivered.
 
-Failure in storage before step 7 leaves the message unacknowledged: it is redelivered and resumes from the stored state. Failure to write `sent` after a 2xx leaves `sending`; the redelivery marks it `unconfirmed` and does not resend. The reply was in fact sent, so the state is conservative but no duplicate occurs.
+### Reply, per due chat
+
+One loop per tenant looks for due chats every second. Several processes may do it.
+
+1. Claim the chat that has been due the longest: `replyAt` in the past and no valid `lockedUntil`. The same atomic update sets `lockedUntil` and counts the attempt.
+2. Check the tenant again (D58). If it cannot be answered, end the claim: the messages stay stored.
+3. Read the chat. Finish what an earlier attempt left (D46): `pending` is sent with the stored text, without calling Haiku (D45); `sending` becomes `unconfirmed` and is not sent.
+4. Select the pending messages: the human entries since `pendingSince` that no reply lists in `answers`. If there is none, end the claim.
+5. Plan compaction, reserve quota, and compact if planned (section 8). Without quota, end the claim: the messages stay stored (D60). Build the thread: all entries of the chat in conversation order (D31, D68). Call Haiku (D2). Store the assistant entry with `replyTo` (the last pending message), `answers` (all of them) and `delivery = pending`, as a conditional write. If a stored reply already covers one of them, another worker won: check the chat again later.
+6. Set `delivery = sending` (conditional from `pending`). Send through the WhatsApp Cloud API. Map the response (D49):
+   - 2xx: set `sent`.
+   - 429: set `pending`, attempt again later.
+   - other 4xx: set `rejected`, alert.
+   - 5xx, timeout, or network error after the request was sent: set `unconfirmed`, alert.
+7. End the claim. If a message arrived meanwhile, `replyAt` has changed: the chat stays scheduled for it. Otherwise the schedule is removed.
+
+A failure in steps 2 to 6 schedules another attempt one minute later, up to 5 (D30). If the process dies, the claim expires after 5 minutes and another attempt starts from the stored state. Failure to write `sent` after a 2xx leaves `sending`; the next attempt marks it `unconfirmed` and does not resend. The reply was in fact sent, so the state is conservative but no duplicate occurs.
 
 ## 3. Ordering and concurrency
 
-- Messages of one chat are handled one at a time, because the FIFO group is the chat (D41).
+- Messages of one chat are stored one at a time, because the FIFO group is the chat (D41). A chat is answered by one worker at a time, because of the claim (D71).
 - Messages of different chats and tenants are handled independently. A global limit on simultaneous Haiku calls (`MAX_CONCURRENT_INFERENCES`) is a semaphore. It limits API calls, not local resources.
 - The thread is sorted by the Lambda timestamp of the messages, not by read or write order (D31). Each reply goes right after the message it answers (D68).
 - Several harness processes may run (D37). No process holds chat state.
-- The visibility timeout is longer than the worst-case handling time (D48). A redelivery while the first copy is still running would otherwise mark the reply `unconfirmed` by mistake.
+- A claim lasts longer than the worst-case attempt (D48). A second attempt while the first is still running would otherwise mark the reply `unconfirmed` by mistake.
+- Messages can arrive while a chat is being answered. They are not part of that reply, and compaction must not erase them (section 8).
 
 ## 4. Statelessness
 
-- Between messages, the process holds no chat, no dedupe set, no cache, and no unanswered list (D39).
+- Between messages, the process holds no chat, no dedupe set, no cache, no timer, and no unanswered list (D39, D71).
 - Business Context is read per message (D9).
 - Connection pools (MongoDB, Anthropic, AWS, WhatsApp) are the only long-lived objects.
 
@@ -58,17 +66,19 @@ chats: {
   tenantId, chatId,
   entries: [
     { role: "human", messageId, text, receivedAt },
-    { role: "assistant", replyTo: messageId, text, receivedAt, delivery: "pending" | "sending" | "sent" | "unconfirmed" | "rejected" }
+    { role: "assistant", replyTo: messageId, answers: [messageId], text, receivedAt, delivery: "pending" | "sending" | "sent" | "unconfirmed" | "rejected" }
   ],
-  lastUpdatedAt
+  replyAt, pendingSince,      // only while a reply is scheduled (D71)
+  lockedUntil, attempts       // only while it is being answered or retried
 }
 tenants: { tenantId, businessContext }
 ```
 
 - Human append: conditional on no human entry with the same `messageId` (D42).
-- Reply creation: conditional on no assistant entry with the same `replyTo` (D46). This is the key of the reply.
+- Reply creation: conditional on no assistant entry that answers any of the same messages (D46, D71). `replyTo` is the key of the reply. Replies stored before D71 have no `answers` and are read as answering `replyTo`.
+- Reply schedule: set by the human append, claimed and ended by conditional updates. An index on `tenantId` and `replyAt` holds only the scheduled chats.
 - Delivery transitions: conditional updates on one assistant entry, from the expected state (D46).
-- Compaction: whole-document replacement (section 8). No versions.
+- Compaction: replacement of all entries (section 8), conditional on the number of entries read. No versions.
 - Every query and update includes `tenantId`.
 
 ## 6. Payload
@@ -86,7 +96,8 @@ Token budget: `context_window - system_prompt - business_context - thread - rese
 ## 8. Compaction
 
 - A separate module (D26). Message handling calls it before a reply (D60).
-- Runs on a whole chat. The compacted thread replaces the chat document as a whole (D20, D33).
+- Runs on a whole chat. The compacted thread replaces all its entries (D20, D33), only if no message arrived since the chat was read. Otherwise the chat is kept, and a later reply compacts it (D71).
+- Triggered by size or by a backlog, never by the burst being answered (D66). The burst is kept as it is.
 - Accepted only if the new thread is strictly smaller by the project's metric.
 - Order before a reply: plan the compaction, reserve quota for the compacted size, compact, call Haiku (D60, D67). If the summary fails, the chat is kept whole, or only cut when it is above the forced cap (D61, D69), and the reservation is raised to cover it. If the quota does not allow that, the message stays stored without a reply.
 - Code: `domain/compaction-plan.ts` decides, `services/chat-compactor.ts` runs the plan, `services/quota-guard.ts` holds the reservation.
@@ -118,10 +129,10 @@ Initial suggestion (to be confirmed):
 
 ```
 src/
-  domain/        entities and pure rules (thread order, compaction plan, tenant gate). No imports from other layers.
+  domain/        entities and pure rules (thread order, pending messages, compaction plan, tenant gate). No imports from other layers.
   dtos/          edge validation with zod. Turns untrusted input into domain types.
   repositories/  storage ports (chats, tenants, usage) and their MongoDB adapters. Depends on domain only.
-  services/      gateway, message flow, reply delivery, compaction, quota. Dependencies come from the constructor.
+  services/      intake with the gateway, due chat replier, reply flow, reply delivery, compaction, quota. Dependencies come from the constructor.
   controllers/   entry point of each input (SQS body today). Decodes, validates, calls a service.
   index.ts       composition root. Starts nothing.
 test/
@@ -129,8 +140,8 @@ test/
 ```
 
 - Dependencies point inward. `dependency-cruiser` enforces it (`docs/quality.md`).
-- `ChatMessageService` follows section 2 (stored replies, delivery states). The SQS poller, the Anthropic adapter, and the fake WhatsApp connector exist; so do the MongoDB adapters. The WhatsApp Cloud API adapter is not written yet.
+- `MessageIntakeService` is the intake of section 2. `DueChatReplier` claims and retries, and `ChatReplyService` answers one chat. The SQS poller, the reply loop, the Anthropic adapter, and the fake WhatsApp connector exist; so do the MongoDB adapters. The WhatsApp Cloud API adapter is not written yet.
 
 ## 12. Configuration
 
-See `.env.example`. `MAX_CONCURRENT_INFERENCES=4` is the default. `MONGO_URI` is required (D13). Timeouts and the visibility timeout (D48) are set with the clients.
+See `.env.example`. `MAX_CONCURRENT_INFERENCES=4` is the default. `MONGO_URI` is required (D13). `REPLY_DEBOUNCE_SECONDS=10` is the quiet time (D71). The Anthropic timeout, the claim duration and the retries (D30, D48) are constants in `src/main.ts`.

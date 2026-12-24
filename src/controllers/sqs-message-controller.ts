@@ -9,9 +9,9 @@ export type ProcessOutcome =
 /**
  * Handles one SQS message body: decode, validate, hand to the service.
  * Invalid input is reported as "rejected", not thrown. The caller decides what to
- * do with rejected messages. The service calls `acknowledge` only after the reply,
- * so the poller must not delete the message earlier. Infrastructure errors
- * (repository or dispatch failures) propagate, so the poller does not delete the message.
+ * do with rejected messages. The service calls `acknowledge` only after storing the message,
+ * so the poller must not delete it earlier. Infrastructure errors (repository failures)
+ * propagate, so the poller does not delete the message.
  */
 export class SqsMessageController {
   constructor(private readonly service: InboundService) {}

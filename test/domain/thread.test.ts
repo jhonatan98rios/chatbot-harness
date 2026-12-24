@@ -1,21 +1,23 @@
 import { describe, expect, it } from "bun:test";
-import type { ChatEntry } from "../../src/domain/chat-entry.ts";
+import type { AssistantEntry, ChatEntry, HumanEntry } from "../../src/domain/chat-entry.ts";
 import {
   byteSize,
-  hasUnanswered,
   inConversationOrder,
+  messagesToAnswer,
   toThreadMessages,
+  unanswered,
 } from "../../src/domain/thread.ts";
 
-const human = (messageId: string, receivedAt: number): ChatEntry => ({
+const human = (messageId: string, receivedAt: number): HumanEntry => ({
   role: "human",
   messageId,
   text: messageId,
   receivedAt,
 });
-const reply = (replyTo: string, receivedAt: number): ChatEntry => ({
+const reply = (replyTo: string, receivedAt: number): AssistantEntry => ({
   role: "assistant",
   replyTo,
+  answers: [replyTo],
   text: `re ${replyTo}`,
   receivedAt,
   delivery: "sent",
@@ -50,9 +52,19 @@ describe("thread", () => {
     ]);
   });
 
-  it("finds a human message without a reply", () => {
-    expect(hasUnanswered([human("m1", 1), reply("m1", 2)])).toBe(false);
-    expect(hasUnanswered([human("m1", 1), reply("m1", 2), human("m2", 3)])).toBe(true);
+  it("finds the messages no reply covers, in conversation order", () => {
+    const covering = { ...reply("m2", 5), answers: ["m1", "m2"] };
+    const chat = [human("m4", 4), human("m1", 1), human("m2", 2), covering, human("m3", 3)];
+    expect(unanswered(chat)).toEqual([human("m3", 3), human("m4", 4)]);
+    expect(unanswered([human("m1", 1), reply("m1", 2)])).toEqual([]);
+  });
+
+  it("answers the burst only, and at most its 10 newest messages (D71)", () => {
+    const burst = Array.from({ length: 12 }, (_, index) => human(`b${String(index)}`, 10 + index));
+    expect(messagesToAnswer([human("old", 1), ...burst.slice(0, 3)], 10)).toEqual(
+      burst.slice(0, 3),
+    );
+    expect(messagesToAnswer(burst, 10)).toEqual(burst.slice(2));
   });
 
   it("measures UTF-8 bytes, not characters", () => {

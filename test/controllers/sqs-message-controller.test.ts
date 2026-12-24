@@ -1,11 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { SqsMessageController } from "../../src/controllers/sqs-message-controller.ts";
-import { InMemoryChatHistoryRepository } from "../../src/repositories/in-memory-chat-history-repository.ts";
-import { ChatMessageService } from "../../src/services/chat-message-service.ts";
-import { FakeInference } from "../support/fake-inference.ts";
-import { RecordingReplySender } from "../support/recording-reply-sender.ts";
-import { quotaPolicy } from "../support/quota-policy.ts";
-import { noCompaction } from "../support/no-compaction.ts";
+import type { InboundMessage } from "../../src/domain/inbound-message.ts";
+import type { InboundService } from "../../src/services/inbound-service.ts";
 
 const validBody = JSON.stringify({
   tenantId: "tenant-a",
@@ -15,63 +11,58 @@ const validBody = JSON.stringify({
   text: "hello",
 });
 
-function setup(): {
-  repository: InMemoryChatHistoryRepository;
-  inference: FakeInference;
-  controller: SqsMessageController;
-} {
-  const repository = new InMemoryChatHistoryRepository();
-  const inference = new FakeInference("answer");
-  const service = new ChatMessageService({
-    repository,
-    inference,
-    sender: new RecordingReplySender(),
-    now: () => 0,
-    quota: quotaPolicy(),
-    compactor: noCompaction,
-  });
-  return { repository, inference, controller: new SqsMessageController(service) };
+function setup(): { handled: InboundMessage[]; controller: SqsMessageController } {
+  const handled: InboundMessage[] = [];
+  const service: InboundService = {
+    handle: async (message, acknowledge) => {
+      handled.push(message);
+      await acknowledge();
+      return "scheduled";
+    },
+  };
+  return { handled, controller: new SqsMessageController(service) };
 }
 
 const noAck = (): Promise<void> => Promise.resolve();
 
 describe("SqsMessageController", () => {
-  it("answers a valid message and reports it as answered", async () => {
-    const { repository, controller } = setup();
+  it("hands a valid message to the service and reports its outcome", async () => {
+    const { handled, controller } = setup();
+    let acknowledged = 0;
 
-    const outcome = await controller.handle(validBody, noAck);
+    const outcome = await controller.handle(validBody, () => {
+      acknowledged += 1;
+      return Promise.resolve();
+    });
 
-    expect(outcome).toEqual({ status: "answered" });
-    const stored = await repository.findChat("tenant-a", "chat-1");
-    expect(stored.map((entry) => entry.text)).toEqual(["hello", "answer"]);
+    expect(outcome).toEqual({ status: "scheduled" });
+    expect(acknowledged).toBe(1);
+    expect(handled).toEqual([
+      {
+        tenantId: "tenant-a",
+        chatId: "chat-1",
+        messageId: "msg-1",
+        receivedAt: 1_700_000_000_000,
+        text: "hello",
+      },
+    ]);
   });
 
-  it("reports a redelivered answered message as already-answered, without a second inference call", async () => {
-    const { inference, controller } = setup();
-    await controller.handle(validBody, noAck);
-
-    const outcome = await controller.handle(validBody, noAck);
-
-    expect(outcome).toEqual({ status: "already-answered" });
-    expect(inference.requests).toHaveLength(1);
-  });
-
-  it("rejects a body that is not JSON and stores nothing", async () => {
-    const { repository, inference, controller } = setup();
+  it("rejects a body that is not JSON and handles nothing", async () => {
+    const { handled, controller } = setup();
 
     const outcome = await controller.handle("{not json", noAck);
 
     expect(outcome).toEqual({ status: "rejected", issues: ["body: not valid JSON"] });
-    expect(await repository.findChat("tenant-a", "chat-1")).toEqual([]);
-    expect(inference.requests).toHaveLength(0);
+    expect(handled).toEqual([]);
   });
 
-  it("rejects valid JSON that breaks the contract and stores nothing", async () => {
-    const { repository, controller } = setup();
+  it("rejects valid JSON that breaks the contract and handles nothing", async () => {
+    const { handled, controller } = setup();
 
     const outcome = await controller.handle(JSON.stringify({ tenantId: "tenant-a" }), noAck);
 
     expect(outcome.status).toBe("rejected");
-    expect(await repository.findChat("tenant-a", "chat-1")).toEqual([]);
+    expect(handled).toEqual([]);
   });
 });

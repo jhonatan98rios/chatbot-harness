@@ -1,6 +1,5 @@
 import type { AssistantEntry } from "../domain/chat-entry.ts";
 import type { ChatHistoryRepository } from "../repositories/chat-history-repository.ts";
-import type { Acknowledge, HandleOutcome } from "./inbound-service.ts";
 
 export interface OutboundReply {
   readonly tenantId: string;
@@ -31,37 +30,32 @@ export class ReplyDelivery {
     private readonly sender: ReplySender,
   ) {}
 
-  /** Resumes a stored reply from its delivery state. */
-  async resume(stored: StoredReply, acknowledge: Acknowledge): Promise<HandleOutcome> {
+  /**
+   * Finishes a reply left by an attempt that did not end. False when another worker has it.
+   * A reply in a final state is left as it is.
+   */
+  async resume(stored: StoredReply): Promise<boolean> {
     const { tenantId, chatId, reply } = stored;
     if (reply.delivery === "pending") {
-      return this.send(stored, acknowledge);
+      return this.send(stored);
     }
     if (reply.delivery === "sending") {
       // Outcome unknown: the previous attempt may have reached WhatsApp. Never send again (D46).
       const ref = { tenantId, chatId, replyTo: reply.replyTo };
       await this.repository.moveDelivery(ref, "sending", "unconfirmed");
-      await acknowledge();
-      return "unconfirmed";
     }
-    await acknowledge();
-    return "already-answered";
+    return true;
   }
 
-  /** Sends a `pending` reply and acknowledges the message once it is sent. */
-  async send(
-    { tenantId, chatId, reply }: StoredReply,
-    acknowledge: Acknowledge,
-  ): Promise<HandleOutcome> {
+  /** Sends a `pending` reply. False, with nothing sent, when another worker claimed it first. */
+  async send({ tenantId, chatId, reply }: StoredReply): Promise<boolean> {
     const ref = { tenantId, chatId, replyTo: reply.replyTo };
-    const claimed = await this.repository.moveDelivery(ref, "pending", "sending");
-    if (!claimed) {
-      return "in-progress";
+    if (!(await this.repository.moveDelivery(ref, "pending", "sending"))) {
+      return false;
     }
-    // If send rejects, the state stays `sending` and the message is not acknowledged.
+    // If send rejects, the state stays `sending` and the next attempt marks it `unconfirmed`.
     await this.sender.send({ ...ref, text: reply.text });
     await this.repository.moveDelivery(ref, "sending", "sent");
-    await acknowledge();
-    return "answered";
+    return true;
   }
 }

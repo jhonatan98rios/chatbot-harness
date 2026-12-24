@@ -6,9 +6,11 @@ import { AwsSqsQueueClient } from "./infra/aws-sqs-queue-client.ts";
 import { positiveIntegerEnv, requireEnv } from "./infra/env.ts";
 import { createFileLogSink } from "./infra/file-log.ts";
 import { FakeWhatsappSender } from "./infra/fake-whatsapp-sender.ts";
+import { ReplyLoop } from "./infra/reply-loop.ts";
 import { SqsPoller } from "./infra/sqs-poller.ts";
 import { createHarness } from "./index.ts";
 import { MongoChatHistoryRepository } from "./repositories/mongo-chat-history-repository.ts";
+import { MongoReplyScheduleRepository } from "./repositories/mongo-reply-schedule-repository.ts";
 import { LoggingMessageHandler } from "./infra/logging-message-handler.ts";
 import { TenantBoundHandler } from "./infra/tenant-bound-handler.ts";
 import { MongoTenantRepository } from "./repositories/mongo-tenant-repository.ts";
@@ -17,6 +19,16 @@ import { parseTenant } from "./dtos/tenant.dto.ts";
 
 const MAX_OUTPUT_TOKENS = 1024;
 const SUMMARY_MAX_TOKENS = 1024;
+/** Quiet time after the last message of a chat before it is answered (D71). */
+const DEFAULT_DEBOUNCE_SECONDS = 10;
+/** Wait between two looks for due chats. */
+const REPLY_IDLE_MS = 1000;
+/**
+ * Limits of each Anthropic call. An attempt makes at most two (summary and reply), so it ends within
+ * about two minutes, plus any wait the API asks for. `lockMs` must stay above that (D48).
+ */
+const ANTHROPIC_LIMITS = { timeout: 30_000, maxRetries: 1 };
+const RETRY_POLICY = { lockMs: 300_000, retryMs: 60_000, maxAttempts: 5 };
 
 // Placeholders until the owner sets the real values. Each one has an environment variable.
 /** Token quota per tenant and period (D12). */
@@ -32,6 +44,8 @@ const mongo = new MongoClient(requireEnv(Bun.env, "MONGO_URI"));
 await mongo.connect();
 const repository = new MongoChatHistoryRepository(mongo.db().collection("chats"));
 await repository.ensureIndexes();
+const schedule = new MongoReplyScheduleRepository(mongo.db().collection("chats"));
+await schedule.ensureIndexes();
 const tenantRepository = new MongoTenantRepository(mongo.db().collection("tenants"), parseTenant);
 const tenants = await tenantRepository.listActiveWithQueue();
 const queues = tenants.flatMap((tenant) =>
@@ -42,10 +56,19 @@ if (queues.length === 0) {
 }
 const usage = new MongoUsageRepository(mongo.db().collection("usage"));
 await usage.ensureIndexes();
-const anthropic = new Anthropic({ apiKey: requireEnv(Bun.env, "ANTHROPIC_API_KEY") });
+const anthropic = new Anthropic({
+  apiKey: requireEnv(Bun.env, "ANTHROPIC_API_KEY"),
+  ...ANTHROPIC_LIMITS,
+});
 const model = Bun.env.ANTHROPIC_MODEL ?? "claude-haiku-5-5";
 const harness = createHarness({
   repository,
+  schedule,
+  debounceMs:
+    positiveIntegerEnv(Bun.env, "REPLY_DEBOUNCE_SECONDS", DEFAULT_DEBOUNCE_SECONDS) * 1000,
+  retryPolicy: RETRY_POLICY,
+  onReplyFailure: ({ error, ...failure }) =>
+    log.write({ event: "reply-failed", ...failure, message: messageOf(error) }),
   tenants: tenantRepository,
   usage,
   quota: {
@@ -76,11 +99,12 @@ const queueClient = new AwsSqsQueueClient(
   new SQSClient({ endpoint: Bun.env.SQS_ENDPOINT, region: Bun.env.AWS_REGION ?? "us-east-1" }),
 );
 const onError = (error: unknown, queueUrl: string): Promise<void> =>
-  log.write({
-    event: "error",
-    queueUrl,
-    message: error instanceof Error ? error.message : String(error),
-  });
+  log.write({ event: "error", queueUrl, message: messageOf(error) });
+const replyLoop = new ReplyLoop({
+  replier: harness.replier,
+  onError: (error, tenantId) => log.write({ event: "error", tenantId, message: messageOf(error) }),
+  idle: () => Bun.sleep(REPLY_IDLE_MS),
+});
 
 let running = true;
 process.on("SIGINT", () => {
@@ -89,7 +113,8 @@ process.on("SIGINT", () => {
 
 await log.write({ event: "startup", queues });
 await Promise.all(
-  queues.map(({ tenantId, queueUrl }) =>
+  queues.flatMap(({ tenantId, queueUrl }) => [
+    replyLoop.run(tenantId, () => running),
     new SqsPoller({
       client: queueClient,
       controller: new TenantBoundHandler(
@@ -98,6 +123,10 @@ await Promise.all(
       ),
       onError,
     }).run(queueUrl, () => running),
-  ),
+  ]),
 );
 await mongo.close();
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

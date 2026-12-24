@@ -1,4 +1,4 @@
-import { type Collection, MongoServerError } from "mongodb";
+import { type Collection, type Filter, MongoServerError, type UpdateFilter } from "mongodb";
 import { z } from "zod";
 import type { AssistantEntry, ChatEntry, Delivery, HumanEntry } from "../domain/chat-entry.ts";
 import type { AppendOutcome, ChatHistoryRepository, ReplyRef } from "./chat-history-repository.ts";
@@ -23,18 +23,32 @@ const entrySchema = z.discriminatedUnion("role", [
   z.object({
     role: z.literal("assistant"),
     replyTo: z.string(),
+    /** Absent in replies stored before D71, which answered only `replyTo`. */
+    answers: z.array(z.string()).optional(),
     text: z.string(),
     receivedAt: z.number(),
     delivery: deliverySchema,
   }),
 ]);
-const entriesSchema = z.array(entrySchema);
+const entriesSchema = z.array(
+  entrySchema.transform((entry): ChatEntry =>
+    entry.role === "assistant" ? { ...entry, answers: entry.answers ?? [entry.replyTo] } : entry,
+  ),
+);
 
-/** Shape of the chat document (D33). Entries are validated on read. */
-interface StoredChat {
+/** Shape of the chat document (D33, D71). Validated on read. */
+export interface StoredChat {
   readonly tenantId: string;
   readonly chatId: string;
   readonly entries: ChatEntry[];
+  /** When the pending messages are answered. Absent when nothing is scheduled. */
+  readonly replyAt?: number;
+  /** Time of the first message of the scheduled burst. Written and removed with `replyAt`. */
+  readonly pendingSince?: number;
+  /** Set while a worker answers the chat. */
+  readonly lockedUntil?: number;
+  /** Claims since the last finished reply. */
+  readonly attempts?: number;
 }
 
 /**
@@ -65,21 +79,28 @@ export class MongoChatHistoryRepository implements ChatHistoryRepository {
   async replaceChat(
     tenantId: string,
     chatId: string,
+    expectedCount: number,
     entries: readonly ChatEntry[],
-  ): Promise<void> {
-    await this.chats.updateOne(
-      { tenantId, chatId },
+  ): Promise<boolean> {
+    const result = await this.chats.updateOne(
+      { tenantId, chatId, entries: { $size: expectedCount } },
       { $set: { entries: [...entries] } },
-      { upsert: true },
     );
+    return result.matchedCount === 1;
   }
 
-  appendHumanIfAbsent(tenantId: string, chatId: string, entry: HumanEntry): Promise<AppendOutcome> {
+  appendHumanIfAbsent(
+    tenantId: string,
+    chatId: string,
+    entry: HumanEntry,
+    replyAt?: number,
+  ): Promise<AppendOutcome> {
+    const schedule =
+      replyAt === undefined ? {} : { $set: { replyAt }, $min: { pendingSince: entry.receivedAt } };
     return this.appendIfAbsent(
-      tenantId,
-      chatId,
+      { tenantId, chatId },
       { role: "human", messageId: entry.messageId },
-      entry,
+      { $push: { entries: entry }, ...schedule },
     );
   }
 
@@ -88,11 +109,11 @@ export class MongoChatHistoryRepository implements ChatHistoryRepository {
     chatId: string,
     entry: AssistantEntry,
   ): Promise<AppendOutcome> {
+    const answers = { $in: [...entry.answers] };
     return this.appendIfAbsent(
-      tenantId,
-      chatId,
-      { role: "assistant", replyTo: entry.replyTo },
-      entry,
+      { tenantId, chatId },
+      { role: "assistant", $or: [{ answers }, { replyTo: answers }] },
+      { $push: { entries: entry } },
     );
   }
 
@@ -125,23 +146,22 @@ export class MongoChatHistoryRepository implements ChatHistoryRepository {
   }
 
   /**
-   * Pushes `entry` unless the chat already has an entry matching `duplicate`.
+   * Applies `update`, which pushes one entry, unless the chat already has an entry matching `duplicate`.
    * When the filter does not match, the upsert tries to insert a second document with the
    * same `{ tenantId, chatId }` and the unique index rejects it with E11000: that means "exists".
    * A first append of a brand-new chat can also hit E11000 when two copies race to create the
    * document; one retry then matches the now-existing document, so it is not mistaken for a duplicate.
    */
   private async appendIfAbsent(
-    tenantId: string,
-    chatId: string,
-    duplicate: Record<string, string>,
-    entry: ChatEntry,
+    chat: Pick<StoredChat, "tenantId" | "chatId">,
+    duplicate: Filter<ChatEntry>,
+    update: UpdateFilter<StoredChat>,
   ): Promise<AppendOutcome> {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         await this.chats.updateOne(
-          { tenantId, chatId, entries: { $not: { $elemMatch: duplicate } } },
-          { $push: { entries: entry } },
+          { ...chat, entries: { $not: { $elemMatch: duplicate } } },
+          update,
           { upsert: true },
         );
         return "appended";

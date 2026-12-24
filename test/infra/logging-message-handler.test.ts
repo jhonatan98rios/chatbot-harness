@@ -28,7 +28,14 @@ function recorder(): { sink: LogSink; entries: Record<string, unknown>[] } {
 
 const history: ChatEntry[] = [
   { role: "human", messageId: "m-1", text: "oi", receivedAt: 1 },
-  { role: "assistant", replyTo: "m-1", text: "olá", receivedAt: 2, delivery: "sent" },
+  {
+    role: "assistant",
+    replyTo: "m-1",
+    answers: ["m-1"],
+    text: "olá",
+    receivedAt: 2,
+    delivery: "sent",
+  },
 ];
 
 const repository: Pick<ChatHistoryRepository, "findChat"> = {
@@ -37,12 +44,12 @@ const repository: Pick<ChatHistoryRepository, "findChat"> = {
 
 it("logs the raw inbound body and the full chat after handling", async () => {
   const { sink, entries } = recorder();
-  const inner = { handle: (): Promise<ProcessOutcome> => Promise.resolve({ status: "answered" }) };
+  const inner = { handle: (): Promise<ProcessOutcome> => Promise.resolve({ status: "scheduled" }) };
   const handler = new LoggingMessageHandler(inner, repository, sink);
 
   const outcome = await handler.handle(BODY, () => Promise.resolve());
 
-  expect(outcome).toEqual({ status: "answered" });
+  expect(outcome).toEqual({ status: "scheduled" });
   expect(entries).toEqual([
     { event: "inbound", body: BODY },
     { event: "chat-history", tenantId: "tenant-a", chatId: "chat-1", messages: history },

@@ -8,7 +8,7 @@ class RecordingHandler implements MessageHandler {
   readonly bodies: string[] = [];
   handle(body: string): Promise<ProcessOutcome> {
     this.bodies.push(body);
-    return Promise.resolve({ status: "answered" });
+    return Promise.resolve({ status: "scheduled" });
   }
 }
 

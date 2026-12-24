@@ -1,4 +1,4 @@
-import type { ChatEntry } from "./chat-entry.ts";
+import type { ChatEntry, HumanEntry } from "./chat-entry.ts";
 import type { ThreadMessage } from "./thread-message.ts";
 
 /**
@@ -37,12 +37,30 @@ function toThreadMessage(entry: ChatEntry): ThreadMessage {
   return { role: entry.role, text: entry.text };
 }
 
-/** True when some human message has no reply in `entries`. */
-export function hasUnanswered(entries: readonly ChatEntry[]): boolean {
+/** Human messages that no reply in `entries` covers, in conversation order. */
+export function unanswered(entries: readonly ChatEntry[]): readonly HumanEntry[] {
   const answered = new Set(
-    entries.flatMap((entry) => (entry.role === "assistant" ? [entry.replyTo] : [])),
+    entries.flatMap((entry) => (entry.role === "assistant" ? entry.answers : [])),
   );
-  return entries.some((entry) => entry.role === "human" && !answered.has(entry.messageId));
+  return inConversationOrder(entries).filter(
+    (entry): entry is HumanEntry => entry.role === "human" && !answered.has(entry.messageId),
+  );
+}
+
+/** Most messages one reply covers. Older ones of a longer burst are treated as backlog (D66, D71). */
+const MAX_MESSAGES_PER_REPLY = 10;
+
+/**
+ * The burst the next reply covers: the newest unanswered messages since `pendingSince` (D71).
+ * Older unanswered messages are backlog, for example stored while the tenant had no quota (D60).
+ */
+export function messagesToAnswer(
+  entries: readonly ChatEntry[],
+  pendingSince: number,
+): readonly HumanEntry[] {
+  return unanswered(entries)
+    .filter((entry) => entry.receivedAt >= pendingSince)
+    .slice(-MAX_MESSAGES_PER_REPLY);
 }
 
 /** Size of the entries as UTF-8 JSON. The metric of the compaction trigger and check (D14, D35). */

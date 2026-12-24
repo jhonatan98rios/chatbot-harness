@@ -1,10 +1,8 @@
 import { expect, it } from "bun:test";
-import type { InboundMessage } from "../../src/domain/inbound-message.ts";
 import type { ChatEntry } from "../../src/domain/chat-entry.ts";
 import { ChatCompactor } from "../../src/services/chat-compactor.ts";
 import { InMemoryChatHistoryRepository } from "../../src/repositories/in-memory-chat-history-repository.ts";
-import { ChatMessageService } from "../../src/services/chat-message-service.ts";
-import type { Acknowledge } from "../../src/services/inbound-service.ts";
+import { ChatReplyService } from "../../src/services/chat-reply-service.ts";
 import { periodFor } from "../../src/domain/usage.ts";
 import { failureOf } from "../support/failure-of.ts";
 import { FakeInference } from "../support/fake-inference.ts";
@@ -13,11 +11,6 @@ import { quotaPolicy } from "../support/quota-policy.ts";
 import { RecordingReplySender } from "../support/recording-reply-sender.ts";
 
 const NOW = 1_700_000_005_000;
-const noAck: Acknowledge = () => Promise.resolve();
-
-function inbound(messageId: string, receivedAt: number): InboundMessage {
-  return { tenantId: "t", chatId: "c", messageId, receivedAt, text: `text ${messageId}` };
-}
 
 /** Builds the service over one repository, with a real compactor and the given quota limit. */
 function setup(limitTokens: number, summarizer = new FakeSummarizer("resumo")) {
@@ -26,7 +19,7 @@ function setup(limitTokens: number, summarizer = new FakeSummarizer("resumo")) {
   const sender = new RecordingReplySender();
   const quota = quotaPolicy(limitTokens);
   const compactor = new ChatCompactor(repository, summarizer, 1_000_000);
-  const service = new ChatMessageService({
+  const service = new ChatReplyService({
     repository,
     inference,
     sender,
@@ -34,18 +27,25 @@ function setup(limitTokens: number, summarizer = new FakeSummarizer("resumo")) {
     quota,
     compactor,
   });
-  return { repository, inference, summarizer, service, quota };
+  /** Stores `messageId` after `backlog`, and answers the burst that starts with it. */
+  const reply = async (backlog: readonly ChatEntry[], messageId: string, receivedAt: number) => {
+    await repository.replaceChat("t", "c", 0, backlog);
+    const text = `text ${messageId}`;
+    const entry = { role: "human" as const, messageId, text, receivedAt };
+    await repository.appendHumanIfAbsent("t", "c", entry);
+    return service.reply({ tenantId: "t", chatId: "c", pendingSince: receivedAt });
+  };
+  return { repository, inference, summarizer, reply, quota };
 }
 
 it("compacts the backlog before replying, and the reply uses the compacted thread (D60)", async () => {
-  const { repository, inference, summarizer, service } = setup(1_000_000);
+  const { repository, inference, summarizer, reply } = setup(1_000_000);
   const backlog: ChatEntry[] = [
     { role: "human", messageId: "m1", text: "blocked one", receivedAt: 1 },
     { role: "human", messageId: "m2", text: "blocked two", receivedAt: 2 },
   ];
-  await repository.replaceChat("t", "c", backlog);
 
-  expect(await service.handle(inbound("m3", 3), noAck)).toBe("answered");
+  expect(await reply(backlog, "m3", 3)).toBe("answered");
 
   expect(summarizer.calls).toHaveLength(1);
   expect(inference.requests[0]?.messages).toEqual([
@@ -57,23 +57,21 @@ it("compacts the backlog before replying, and the reply uses the compacted threa
 });
 
 it("does not compact when there is no quota, and no model call is made", async () => {
-  const { repository, summarizer, service } = setup(0);
-  await repository.replaceChat("t", "c", [
-    { role: "human", messageId: "m1", text: "blocked", receivedAt: 1 },
-  ]);
+  const { summarizer, reply } = setup(0);
+  const backlog: ChatEntry[] = [{ role: "human", messageId: "m1", text: "blocked", receivedAt: 1 }];
 
-  expect(await service.handle(inbound("m2", 2), noAck)).toBe("stored-no-quota");
+  expect(await reply(backlog, "m2", 2)).toBe("no-quota");
   expect(summarizer.calls).toHaveLength(0);
 });
 
 it("returns the reservation when storing the compacted chat fails (D62)", async () => {
-  const { repository, service, quota } = setup(1_000_000);
-  await repository.replaceChat("t", "c", [
+  const { repository, reply, quota } = setup(1_000_000);
+  const backlog: ChatEntry[] = [
     { role: "human", messageId: "m1", text: "blocked ".repeat(20), receivedAt: 1 },
-  ]);
+  ];
   repository.replaceChat = () => Promise.reject(new Error("storage down"));
 
-  expect(await failureOf(service.handle(inbound("m2", 2), noAck))).toBeInstanceOf(Error);
+  expect(await failureOf(reply(backlog, "m2", 2))).toBeInstanceOf(Error);
   expect(await quota.usage.consumed("t", periodFor(NOW))).toBe(0);
 });
 
@@ -86,26 +84,64 @@ const hugeBacklog: ChatEntry[] = Array.from({ length: 50 }, (_, index) => ({
 }));
 
 it("answers a chat whose backlog alone is larger than the quota limit (D60)", async () => {
-  const { repository, inference, service } = setup(20_000);
-  await repository.replaceChat("t", "c", hugeBacklog);
+  const { inference, reply } = setup(20_000);
 
-  expect(await service.handle(inbound("m1", 100), noAck)).toBe("answered");
+  expect(await reply(hugeBacklog, "m1", 100)).toBe("answered");
   expect(inference.requests[0]?.messages).toHaveLength(2);
 });
 
 it("does not answer past the quota when compaction fails and the whole chat does not fit", async () => {
-  const { repository, inference, service, quota } = setup(20_000, new FakeSummarizer("s", true));
-  await repository.replaceChat("t", "c", hugeBacklog);
+  const { inference, reply, quota } = setup(20_000, new FakeSummarizer("s", true));
 
-  expect(await service.handle(inbound("m1", 100), noAck)).toBe("stored-no-quota");
+  expect(await reply(hugeBacklog, "m1", 100)).toBe("no-quota");
   expect(inference.requests).toHaveLength(0);
   expect(await quota.usage.consumed("t", periodFor(NOW))).toBe(0);
 });
 
 it("answers from the whole chat when compaction fails and the quota allows it (D14)", async () => {
-  const { repository, inference, service } = setup(1_000_000, new FakeSummarizer("s", true));
-  await repository.replaceChat("t", "c", hugeBacklog);
+  const { inference, reply } = setup(1_000_000, new FakeSummarizer("s", true));
 
-  expect(await service.handle(inbound("m1", 100), noAck)).toBe("answered");
+  expect(await reply(hugeBacklog, "m1", 100)).toBe("answered");
   expect(inference.requests[0]?.messages).toHaveLength(51);
+});
+
+it("does not compact because of the burst being answered (D71)", async () => {
+  const { repository, inference, summarizer, reply } = setup(1_000_000);
+  const answered: ChatEntry[] = [
+    { role: "human", messageId: "m0", text: "earlier", receivedAt: 1 },
+    {
+      role: "assistant",
+      replyTo: "m0",
+      answers: ["m0"],
+      text: "yes",
+      receivedAt: 2,
+      delivery: "sent",
+    },
+    { role: "human", messageId: "m1", text: "one", receivedAt: 10 },
+  ];
+  await repository.replaceChat("t", "c", 0, answered);
+
+  expect(await reply([], "m2", 10)).toBe("answered");
+
+  expect(summarizer.calls).toHaveLength(0);
+  expect(inference.requests[0]?.messages).toHaveLength(4);
+});
+
+it("keeps a message that arrives while the summary is generated (D71)", async () => {
+  const summarizer = new FakeSummarizer("resumo");
+  const { repository, inference, reply } = setup(1_000_000, summarizer);
+  const late = { role: "human" as const, messageId: "late", text: "wait", receivedAt: 9 };
+  const summarize = summarizer.summarize.bind(summarizer);
+  summarizer.summarize = async (messages) => {
+    await repository.appendHumanIfAbsent("t", "c", late);
+    return summarize(messages);
+  };
+  const backlog: ChatEntry[] = [
+    { role: "human", messageId: "m1", text: "blocked ".repeat(20), receivedAt: 1 },
+  ];
+
+  expect(await reply(backlog, "m2", 2)).toBe("answered");
+
+  expect(inference.requests[0]?.messages).toHaveLength(2);
+  expect(await repository.findChat("t", "c")).toContainEqual(late);
 });

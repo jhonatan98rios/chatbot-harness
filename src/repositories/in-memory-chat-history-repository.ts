@@ -1,5 +1,6 @@
 import type { AssistantEntry, ChatEntry, Delivery, HumanEntry } from "../domain/chat-entry.ts";
 import type { AppendOutcome, ChatHistoryRepository, ReplyRef } from "./chat-history-repository.ts";
+import type { ClaimedChat, ReplyScheduleRepository } from "./reply-schedule-repository.ts";
 
 /**
  * Fake business context of the mocked tenant (a coffee shop in Bento Gonçalves, RS).
@@ -69,29 +70,58 @@ export const MOCK_SYSTEM_PROMPT = `
 ${MOCK_BUSINESS_CONTEXT}
 `;
 
+interface Schedule {
+  readonly replyAt: number;
+  readonly pendingSince: number;
+  readonly attempts: number;
+  readonly lockedUntil?: number;
+}
+
+interface InMemoryChat {
+  readonly entries: ChatEntry[];
+  schedule: Schedule | undefined;
+}
+
 /**
- * In-memory adapter of ChatHistoryRepository. Nothing survives the process.
+ * In-memory adapter of the chat and reply schedule ports. Nothing survives the process.
  * One map per tenant, so tenant isolation is structural. Stands in for MongoDB until it is built.
  */
-export class InMemoryChatHistoryRepository implements ChatHistoryRepository {
-  private readonly byTenant = new Map<string, Map<string, ChatEntry[]>>();
+export class InMemoryChatHistoryRepository
+  implements ChatHistoryRepository, ReplyScheduleRepository
+{
+  private readonly byTenant = new Map<string, Map<string, InMemoryChat>>();
 
   findChat(tenantId: string, chatId: string): Promise<readonly ChatEntry[]> {
-    return Promise.resolve(this.entriesOf(tenantId, chatId).slice());
+    return Promise.resolve(this.chatOf(tenantId, chatId).entries.slice());
   }
 
-  replaceChat(tenantId: string, chatId: string, entries: readonly ChatEntry[]): Promise<void> {
-    const current = this.entriesOf(tenantId, chatId);
+  replaceChat(
+    tenantId: string,
+    chatId: string,
+    expectedCount: number,
+    entries: readonly ChatEntry[],
+  ): Promise<boolean> {
+    const current = this.chatOf(tenantId, chatId).entries;
+    if (current.length !== expectedCount) return Promise.resolve(false);
     current.splice(0, current.length, ...entries);
-    return Promise.resolve();
+    return Promise.resolve(true);
   }
 
-  appendHumanIfAbsent(tenantId: string, chatId: string, entry: HumanEntry): Promise<AppendOutcome> {
-    const entries = this.entriesOf(tenantId, chatId);
-    const exists = entries.some(
+  appendHumanIfAbsent(
+    tenantId: string,
+    chatId: string,
+    entry: HumanEntry,
+    replyAt?: number,
+  ): Promise<AppendOutcome> {
+    const chat = this.chatOf(tenantId, chatId);
+    const exists = chat.entries.some(
       (stored) => stored.role === "human" && stored.messageId === entry.messageId,
     );
-    return Promise.resolve(appendUnless(exists, entries, entry));
+    if (!exists && replyAt !== undefined) {
+      const pendingSince = Math.min(chat.schedule?.pendingSince ?? Infinity, entry.receivedAt);
+      chat.schedule = { attempts: 0, ...chat.schedule, replyAt, pendingSince };
+    }
+    return Promise.resolve(appendUnless(exists, chat.entries, entry));
   }
 
   appendReplyIfAbsent(
@@ -99,15 +129,16 @@ export class InMemoryChatHistoryRepository implements ChatHistoryRepository {
     chatId: string,
     entry: AssistantEntry,
   ): Promise<AppendOutcome> {
-    const entries = this.entriesOf(tenantId, chatId);
+    const { entries } = this.chatOf(tenantId, chatId);
     const exists = entries.some(
-      (stored) => stored.role === "assistant" && stored.replyTo === entry.replyTo,
+      (stored) =>
+        stored.role === "assistant" && stored.answers.some((id) => entry.answers.includes(id)),
     );
     return Promise.resolve(appendUnless(exists, entries, entry));
   }
 
   moveDelivery(ref: ReplyRef, from: Delivery, to: Delivery): Promise<boolean> {
-    const entries = this.entriesOf(ref.tenantId, ref.chatId);
+    const { entries } = this.chatOf(ref.tenantId, ref.chatId);
     const index = entries.findIndex(
       (stored) =>
         stored.role === "assistant" && stored.replyTo === ref.replyTo && stored.delivery === from,
@@ -120,6 +151,30 @@ export class InMemoryChatHistoryRepository implements ChatHistoryRepository {
     return Promise.resolve(true);
   }
 
+  claimDue(tenantId: string, now: number, lockedUntil: number): Promise<ClaimedChat | undefined> {
+    const due = [...(this.byTenant.get(tenantId) ?? [])]
+      .flatMap(([chatId, { schedule }]) => (schedule === undefined ? [] : [{ chatId, schedule }]))
+      .filter(({ schedule }) => schedule.replyAt <= now && (schedule.lockedUntil ?? 0) <= now)
+      .toSorted((a, b) => a.schedule.replyAt - b.schedule.replyAt)[0];
+    if (due === undefined) return Promise.resolve(undefined);
+    const { chatId, schedule } = due;
+    const claimed = { ...schedule, lockedUntil, attempts: schedule.attempts + 1 };
+    this.chatOf(tenantId, chatId).schedule = claimed;
+    return Promise.resolve({ tenantId, chatId, ...claimed });
+  }
+
+  complete(claim: ClaimedChat): Promise<void> {
+    this.release(claim, ({ replyAt, pendingSince }) =>
+      replyAt === claim.replyAt ? undefined : { replyAt, pendingSince, attempts: 0 },
+    );
+    return Promise.resolve();
+  }
+
+  retry(claim: ClaimedChat, replyAt: number): Promise<void> {
+    this.release(claim, ({ pendingSince, attempts }) => ({ replyAt, pendingSince, attempts }));
+    return Promise.resolve();
+  }
+
   /** The mock returns the same prompt for every tenant; the tenant argument is not needed yet. */
   findSystemPrompt(): Promise<string> {
     return Promise.resolve(MOCK_SYSTEM_PROMPT);
@@ -129,18 +184,26 @@ export class InMemoryChatHistoryRepository implements ChatHistoryRepository {
     return Promise.resolve(MOCK_TIME_ZONE);
   }
 
-  private entriesOf(tenantId: string, chatId: string): ChatEntry[] {
+  /** Applies `next` only while the claim still holds the lock. */
+  private release(claim: ClaimedChat, next: (current: Schedule) => Schedule | undefined): void {
+    const chat = this.chatOf(claim.tenantId, claim.chatId);
+    if (chat.schedule?.lockedUntil === claim.lockedUntil) {
+      chat.schedule = next(chat.schedule);
+    }
+  }
+
+  private chatOf(tenantId: string, chatId: string): InMemoryChat {
     let chats = this.byTenant.get(tenantId);
     if (chats === undefined) {
-      chats = new Map<string, ChatEntry[]>();
+      chats = new Map<string, InMemoryChat>();
       this.byTenant.set(tenantId, chats);
     }
-    let entries = chats.get(chatId);
-    if (entries === undefined) {
-      entries = [];
-      chats.set(chatId, entries);
+    let chat = chats.get(chatId);
+    if (chat === undefined) {
+      chat = { entries: [], schedule: undefined };
+      chats.set(chatId, chat);
     }
-    return entries;
+    return chat;
   }
 }
 

@@ -2,7 +2,7 @@ import type {
   Inference,
   InferenceRequest,
   InferenceResult,
-} from "../../src/services/chat-message-service.ts";
+} from "../../src/services/chat-reply-service.ts";
 
 /**
  * Test double of Inference. Records every request and answers with `reply` and `tokens`.

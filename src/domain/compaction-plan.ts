@@ -1,5 +1,5 @@
 import type { ChatEntry, HumanEntry } from "./chat-entry.ts";
-import { byteSize, hasUnanswered, inConversationOrder } from "./thread.ts";
+import { byteSize, inConversationOrder, unanswered } from "./thread.ts";
 
 export interface CompactionLimits {
   /** Chat size in bytes above which compaction runs even without a backlog (D35, D66). */
@@ -12,31 +12,32 @@ export interface CompactionLimits {
 export interface CompactionPlan {
   readonly older: readonly ChatEntry[];
   readonly dropped: number;
-  /** The message being answered. Kept as it is, so its reply keeps its key (D46). */
-  readonly current: HumanEntry;
+  /** The messages being answered. Kept as they are, so their reply keeps its key (D46, D71). */
+  readonly current: readonly HumanEntry[];
 }
 
 /**
- * Decides whether a chat is compacted before the reply to `currentMessageId`, and how (D66).
+ * Decides whether a chat is compacted before the reply to `current`, and how (D66).
+ * `current` itself is never a reason to compact: a burst is not a backlog (D71).
  * Undefined when there is nothing to compact. Pure: it is known before any quota is reserved.
  */
 export function planCompaction(
   entries: readonly ChatEntry[],
-  currentMessageId: string,
+  current: readonly HumanEntry[],
   limits: CompactionLimits,
 ): CompactionPlan | undefined {
-  const isCurrent = (entry: ChatEntry): entry is HumanEntry =>
-    entry.role === "human" && entry.messageId === currentMessageId;
-  const current = entries.find(isCurrent);
-  const rest = entries.filter((entry) => !isCurrent(entry));
+  const currentIds = new Set(current.map((entry) => entry.messageId));
+  const rest = entries.filter(
+    (entry) => entry.role !== "human" || !currentIds.has(entry.messageId),
+  );
   const needed =
-    rest.length > 0 && (hasUnanswered(rest) || byteSize(entries) > limits.thresholdBytes);
-  return current && needed ? buildPlan(rest, current, limits.maxEntries) : undefined;
+    rest.length > 0 && (unanswered(rest).length > 0 || byteSize(entries) > limits.thresholdBytes);
+  return needed ? buildPlan(rest, current, limits.maxEntries) : undefined;
 }
 
 function buildPlan(
   rest: readonly ChatEntry[],
-  current: HumanEntry,
+  current: readonly HumanEntry[],
   maxEntries: number,
 ): CompactionPlan {
   // An earlier summary is not a message waiting for compaction. It is the oldest entry, so counting

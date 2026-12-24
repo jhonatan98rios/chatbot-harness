@@ -12,10 +12,12 @@ export interface HumanEntry {
   readonly receivedAt: number;
 }
 
-/** A reply generated for one inbound message. Key: `replyTo`, the inbound `messageId`. */
+/** A reply generated for one or more inbound messages. Key: `replyTo`, the last of them (D71). */
 export interface AssistantEntry {
   readonly role: "assistant";
   readonly replyTo: string;
+  /** `messageId` of every message this reply covers, `replyTo` included. The others are pending. */
+  readonly answers: readonly string[];
   readonly text: string;
   /** Epoch milliseconds, the generation time. */
   readonly receivedAt: number;

@@ -1,11 +1,16 @@
 import { SqsMessageController } from "./controllers/sqs-message-controller.ts";
 import type { ChatHistoryRepository } from "./repositories/chat-history-repository.ts";
+import type { ReplyScheduleRepository } from "./repositories/reply-schedule-repository.ts";
 import type { TenantRepository } from "./repositories/tenant-repository.ts";
 import type { UsageRepository } from "./repositories/usage-repository.ts";
-import { ChatMessageService, type Inference } from "./services/chat-message-service.ts";
-import type { InboundService } from "./services/inbound-service.ts";
+import { ChatReplyService, type Inference } from "./services/chat-reply-service.ts";
+import {
+  DueChatReplier,
+  type ReplyFailure,
+  type ReplyRetryPolicy,
+} from "./services/due-chat-replier.ts";
+import { MessageIntakeService } from "./services/message-intake-service.ts";
 import type { ReplySender } from "./services/reply-delivery.ts";
-import { TenantGatedService } from "./services/tenant-gated-service.ts";
 import { ChatCompactor, type ForcedCut, type Summarizer } from "./services/chat-compactor.ts";
 
 export const HARNESS_NAME = "bun-harness";
@@ -13,6 +18,12 @@ export const HARNESS_NAME = "bun-harness";
 /** Adapters supplied by the composition root: storage, inference, and the outbound channel. */
 export interface HarnessPorts {
   readonly repository: ChatHistoryRepository;
+  /** Due replies, over the same chats as `repository` (D71). */
+  readonly schedule: ReplyScheduleRepository;
+  /** Quiet time after the last message of a chat before it is answered (D71). */
+  readonly debounceMs: number;
+  readonly retryPolicy: ReplyRetryPolicy;
+  readonly onReplyFailure: (failure: ReplyFailure) => Promise<void>;
   readonly tenants: TenantRepository;
   readonly usage: UsageRepository;
   /** Token quota per tenant and period. Values come from configuration (D12). */
@@ -31,35 +42,44 @@ export interface HarnessPorts {
 
 export interface Harness {
   readonly controller: SqsMessageController;
-  readonly service: InboundService;
+  /** Answers the chats whose debounce ended. */
+  readonly replier: DueChatReplier;
 }
 
 /**
- * Composition root. Builds the service and the controller from their ports.
- * Does not start anything: the entrypoint (`src/main.ts`) starts the SQS pollers.
+ * Composition root. Builds the two halves of the harness from their ports: the controller stores
+ * inbound messages, and the replier answers the chats that are due.
+ * Does not start anything: the entrypoint (`src/main.ts`) starts the SQS pollers and reply loops.
  */
 export function createHarness(ports: HarnessPorts): Harness {
-  const compactor = new ChatCompactor(
-    ports.repository,
-    ports.summarizer,
-    ports.compactionThresholdBytes,
-    ports.forcedCut,
-  );
-  const service = new TenantGatedService(
-    ports.tenants,
-    ports.repository,
-    new ChatMessageService({
-      repository: ports.repository,
-      inference: ports.inference,
-      sender: ports.sender,
-      now: ports.now ?? Date.now,
-      quota: {
-        usage: ports.usage,
-        limitTokens: ports.quota.limitTokens,
-        reserveOutputTokens: ports.quota.reserveOutputTokens,
-      },
-      compactor,
-    }),
-  );
-  return { service, controller: new SqsMessageController(service) };
+  const { repository, tenants, schedule } = ports;
+  const now = ports.now ?? Date.now;
+  const intake = new MessageIntakeService({
+    tenants,
+    repository,
+    now,
+    debounceMs: ports.debounceMs,
+  });
+  const replies = new ChatReplyService({
+    repository,
+    inference: ports.inference,
+    sender: ports.sender,
+    now,
+    quota: { usage: ports.usage, ...ports.quota },
+    compactor: new ChatCompactor(
+      repository,
+      ports.summarizer,
+      ports.compactionThresholdBytes,
+      ports.forcedCut,
+    ),
+  });
+  const replier = new DueChatReplier({
+    schedule,
+    tenants,
+    replies,
+    now,
+    policy: ports.retryPolicy,
+    onFailure: ports.onReplyFailure,
+  });
+  return { controller: new SqsMessageController(intake), replier };
 }

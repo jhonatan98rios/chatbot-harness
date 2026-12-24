@@ -1,27 +1,17 @@
 import type { InboundMessage } from "../domain/inbound-message.ts";
 
-/** Deletes the SQS message. Called once it is answered, stored without a reply, or discarded. */
+/** Deletes the SQS message. Called once it is stored, or discarded. */
 export type Acknowledge = () => Promise<void>;
 
 /**
- * - `answered`: the reply was sent now and the SQS message was acknowledged.
- * - `already-answered`: a previous delivery was final; the SQS message was acknowledged.
- * - `unconfirmed`: a previous send had an unknown outcome; it is marked and not sent again.
- * - `in-progress`: another copy is being stored right now. Not acknowledged here.
- * - `discarded`: tenant not active. Acknowledged, nothing stored (gateway, D59).
- * - `stored-no-billing`: billing not active. Message stored, no reply, acknowledged (gateway, D59).
- * - `stored-no-quota`: quota exhausted. Message stored, no reply, acknowledged (D59, D60).
+ * Every outcome is acknowledged.
+ * - `scheduled`: the message is stored and its chat has a reply scheduled (D71).
+ * - `discarded`: tenant not active. Nothing stored (D59).
+ * - `stored-no-billing`: billing not active. Message stored, no reply scheduled (D59).
  */
-export type HandleOutcome =
-  | "answered"
-  | "already-answered"
-  | "unconfirmed"
-  | "in-progress"
-  | "discarded"
-  | "stored-no-billing"
-  | "stored-no-quota";
+export type HandleOutcome = "scheduled" | "discarded" | "stored-no-billing";
 
-/** Anything that handles one inbound message: the gateway and the message service behind it. */
+/** Anything that takes in one inbound message. */
 export interface InboundService {
   handle(message: InboundMessage, acknowledge: Acknowledge): Promise<HandleOutcome>;
 }

@@ -8,6 +8,7 @@ const human = { role: "human" as const, messageId: "m1", text: "hi", receivedAt:
 const reply = {
   role: "assistant" as const,
   replyTo: "m1",
+  answers: ["m1"],
   text: "yo",
   receivedAt: 2,
   delivery: "pending" as const,

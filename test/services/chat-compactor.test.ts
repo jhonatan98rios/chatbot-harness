@@ -1,10 +1,10 @@
 import { describe, expect, it } from "bun:test";
-import type { ChatEntry } from "../../src/domain/chat-entry.ts";
+import type { ChatEntry, HumanEntry } from "../../src/domain/chat-entry.ts";
 import { ChatCompactor } from "../../src/services/chat-compactor.ts";
 import { InMemoryChatHistoryRepository } from "../../src/repositories/in-memory-chat-history-repository.ts";
 import { FakeSummarizer } from "../support/fake-summarizer.ts";
 
-const human = (messageId: string, receivedAt: number): ChatEntry => ({
+const human = (messageId: string, receivedAt: number): HumanEntry => ({
   role: "human",
   messageId,
   text: `text ${messageId}`,
@@ -13,6 +13,7 @@ const human = (messageId: string, receivedAt: number): ChatEntry => ({
 const reply = (replyTo: string, receivedAt: number): ChatEntry => ({
   role: "assistant",
   replyTo,
+  answers: [replyTo],
   text: `reply ${replyTo}`,
   receivedAt,
   delivery: "sent",
@@ -35,7 +36,10 @@ async function compactIn(
   currentMessageId: string,
   ...[tenantId = "t", chatId = "c"]: string[]
 ): Promise<readonly ChatEntry[]> {
-  const plan = compactor.plan(chat, currentMessageId);
+  const current = chat.filter(
+    (entry): entry is HumanEntry => entry.role === "human" && entry.messageId === currentMessageId,
+  );
+  const plan = compactor.plan(chat, current);
   if (plan === undefined) return chat;
   return (await compactor.compact(tenantId, chatId, chat, plan)).entries;
 }
@@ -49,7 +53,7 @@ describe("ChatCompactor", () => {
 
   it("summarizes the whole chat when a backlog exists, keeping the current message", async () => {
     const { repository, summarizer, compactor } = setup(1_000_000);
-    await repository.replaceChat("t", "c", backlogChat);
+    await repository.replaceChat("t", "c", 0, backlogChat);
 
     const result = await compactIn(compactor, backlogChat, "m3");
 
@@ -60,7 +64,7 @@ describe("ChatCompactor", () => {
 
   it("keeps the chat when the model call fails (D14)", async () => {
     const { repository, compactor } = setup(1_000_000, new FakeSummarizer("s", true));
-    await repository.replaceChat("t", "c", backlogChat);
+    await repository.replaceChat("t", "c", 0, backlogChat);
 
     expect(await compactIn(compactor, backlogChat, "m3")).toBe(backlogChat);
     expect(await repository.findChat("t", "c")).toEqual(backlogChat);
@@ -69,23 +73,27 @@ describe("ChatCompactor", () => {
   it("keeps the chat when the result is not strictly smaller (D14)", async () => {
     const huge = new FakeSummarizer("x".repeat(10_000));
     const { repository, compactor } = setup(1_000_000, huge);
-    await repository.replaceChat("t", "c", backlogChat);
+    await repository.replaceChat("t", "c", 0, backlogChat);
 
     expect(await compactIn(compactor, backlogChat, "m3")).toBe(backlogChat);
     expect(await repository.findChat("t", "c")).toEqual(backlogChat);
   });
 
   it("compacts a large chat by size even without a backlog", async () => {
-    const { summarizer, compactor } = setup(10);
+    const { repository, summarizer, compactor } = setup(10);
+    await repository.replaceChat("t", "c", 0, answeredChat);
     const result = await compactIn(compactor, answeredChat, "m3");
     expect(result[0]?.role).toBe("summary");
     expect(summarizer.calls).toHaveLength(1);
   });
 
-  it("does nothing when the current message is not in the chat", async () => {
-    const { summarizer, compactor } = setup(10);
-    expect(await compactIn(compactor, backlogChat, "missing")).toBe(backlogChat);
-    expect(summarizer.calls).toHaveLength(0);
+  it("keeps the chat when a message arrived since it was read (D71)", async () => {
+    const { repository, compactor } = setup(1_000_000);
+    const grown = [...backlogChat, human("m4", 5)];
+    await repository.replaceChat("t", "c", 0, grown);
+
+    expect(await compactIn(compactor, backlogChat, "m3")).toBe(backlogChat);
+    expect(await repository.findChat("t", "c")).toEqual(grown);
   });
 });
 
@@ -98,6 +106,7 @@ describe("ChatCompactor forced cut", () => {
       maxEntries: 1,
       onCut: (tenantId, chatId, dropped) => cuts.push([tenantId, chatId, dropped]),
     });
+    await repository.replaceChat("t1", "c1", 0, backlogChat);
     const result = await compactIn(compactor, backlogChat, "m3", "t1", "c1");
     expect(summarizer.calls[0]).toEqual([{ role: "human", text: "text m2" }]);
     expect(result.map((entry) => entry.role)).toEqual(["summary", "human"]);
@@ -116,7 +125,7 @@ describe("ChatCompactor forced cut without a summary (D69)", () => {
       maxEntries: 1,
       onCut: (_tenantId, _chatId, dropped) => cuts.push(dropped),
     });
-    await repository.replaceChat("t", "c", backlogChat);
+    await repository.replaceChat("t", "c", 0, backlogChat);
 
     const result = await compactIn(compactor, backlogChat, "m3");
 
@@ -141,8 +150,9 @@ describe("ChatCompactor ordering (D31)", () => {
   });
 
   it("keeps the summary before the current message when an earlier reply is newer than it", async () => {
-    const { compactor } = setup(0, new FakeSummarizer("s"));
+    const { repository, compactor } = setup(0, new FakeSummarizer("s"));
     const burst = [human("m1", 1), reply("m1", 50), human("m2", 2)];
+    await repository.replaceChat("t", "c", 0, burst);
 
     const result = await compactIn(compactor, burst, "m2");
 

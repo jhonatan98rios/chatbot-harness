@@ -3,7 +3,7 @@ import type { AssistantEntry, ChatEntry, Delivery, HumanEntry } from "../domain/
 /** Result of an append that must not store the same entry twice. */
 export type AppendOutcome = "appended" | "exists";
 
-/** Identifies one reply: its chat and the inbound `messageId` it answers. */
+/** Identifies one reply: its chat and its key, the last inbound `messageId` it answers. */
 export interface ReplyRef {
   readonly tenantId: string;
   readonly chatId: string;
@@ -20,16 +20,32 @@ export interface ReplyRef {
 export interface ChatHistoryRepository {
   /** All stored entries of one chat, in any order. Empty when the chat has none. */
   findChat(tenantId: string, chatId: string): Promise<readonly ChatEntry[]>;
-  /** Appends the human entry unless one with the same `messageId` is already stored. */
-  appendHumanIfAbsent(tenantId: string, chatId: string, entry: HumanEntry): Promise<AppendOutcome>;
-  /** Appends the reply unless one with the same `replyTo` is already stored. */
+  /**
+   * Appends the human entry unless one with the same `messageId` is already stored. With `replyAt`
+   * (epoch milliseconds), the same write schedules the chat's reply, or postpones it (D71).
+   */
+  appendHumanIfAbsent(
+    tenantId: string,
+    chatId: string,
+    entry: HumanEntry,
+    replyAt?: number,
+  ): Promise<AppendOutcome>;
+  /** Appends the reply unless a stored one already covers any of the messages it answers. */
   appendReplyIfAbsent(
     tenantId: string,
     chatId: string,
     entry: AssistantEntry,
   ): Promise<AppendOutcome>;
-  /** Replaces the whole chat with `entries` (compaction, D20, D33). Creates the chat if absent. */
-  replaceChat(tenantId: string, chatId: string, entries: readonly ChatEntry[]): Promise<void>;
+  /**
+   * Replaces the whole chat with `entries` (compaction, D20, D33), only if it still holds
+   * `expectedCount` entries. False, with nothing written, when a message arrived meanwhile (D71).
+   */
+  replaceChat(
+    tenantId: string,
+    chatId: string,
+    expectedCount: number,
+    entries: readonly ChatEntry[],
+  ): Promise<boolean>;
   /** Sets the delivery state of the reply to `replyTo`, only if it is currently `from`. */
   moveDelivery(ref: ReplyRef, from: Delivery, to: Delivery): Promise<boolean>;
   /** System prompt of the tenant. The same for all chats of the tenant. */

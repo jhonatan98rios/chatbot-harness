@@ -3,7 +3,7 @@ import type {
   Inference,
   InferenceRequest,
   InferenceResult,
-} from "../services/chat-message-service.ts";
+} from "../services/chat-reply-service.ts";
 import type { ThreadMessage } from "../domain/thread-message.ts";
 import type { Summarizer } from "../services/chat-compactor.ts";
 

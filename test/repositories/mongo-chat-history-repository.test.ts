@@ -11,6 +11,7 @@ const human = { role: "human" as const, messageId: "m1", text: "hi", receivedAt:
 const reply = {
   role: "assistant" as const,
   replyTo: "m1",
+  answers: ["m1"],
   text: "yo",
   receivedAt: 2,
   delivery: "pending" as const,
@@ -78,11 +79,36 @@ describeMongo("keeps tenants and chats apart, and returns the mock system prompt
   expect(await repository.findTimeZone()).toBe("America/Sao_Paulo");
 });
 
-describeMongo("replaces a whole chat, and creates it when absent", async () => {
+describeMongo("replaces a whole chat only if it has not grown (D71)", async () => {
   const summary = { role: "summary" as const, text: "resumo", receivedAt: 1 };
-  await repository.replaceChat("t-replace", "c", [human, reply]);
-  await repository.replaceChat("t-replace", "c", [summary]);
+  await repository.appendHumanIfAbsent("t-replace", "c", human);
+  await repository.appendReplyIfAbsent("t-replace", "c", reply);
+
+  expect(await repository.replaceChat("t-replace", "c", 1, [summary])).toBe(false);
+  expect(await repository.findChat("t-replace", "c")).toEqual([human, reply]);
+  expect(await repository.replaceChat("t-replace", "c", 2, [summary])).toBe(true);
   expect(await repository.findChat("t-replace", "c")).toEqual([summary]);
-  await repository.replaceChat("t-replace", "new", [summary]);
-  expect(await repository.findChat("t-replace", "new")).toEqual([summary]);
+});
+
+describeMongo("refuses a second reply to any message already answered (D46, D71)", async () => {
+  const burst = { ...reply, replyTo: "m2", answers: ["m1", "m2"] };
+  const overlapping = { ...reply, replyTo: "m3", answers: ["m2", "m3"] };
+  expect(await repository.appendReplyIfAbsent("t", "burst", burst)).toBe("appended");
+  expect(await repository.appendReplyIfAbsent("t", "burst", overlapping)).toBe("exists");
+  const next = { ...reply, replyTo: "m3", answers: ["m3"] };
+  expect(await repository.appendReplyIfAbsent("t", "burst", next)).toBe("appended");
+});
+
+describeMongo("reads a reply stored before D71 as answering its own message", async () => {
+  const old = {
+    role: "assistant",
+    replyTo: "m1",
+    text: reply.text,
+    receivedAt: reply.receivedAt,
+    delivery: reply.delivery,
+  };
+  await testDb?.collection("chats").insertOne({ tenantId: "t", chatId: "old", entries: [old] });
+
+  expect(await repository.findChat("t", "old")).toEqual([reply]);
+  expect(await repository.appendReplyIfAbsent("t", "old", reply)).toBe("exists");
 });

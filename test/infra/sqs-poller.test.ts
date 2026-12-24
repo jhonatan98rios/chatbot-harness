@@ -49,7 +49,7 @@ function handlerOf(
       }
       if ("ack" in behaviour) {
         await acknowledge();
-        return { status: "answered" };
+        return { status: "scheduled" };
       }
       return behaviour.outcome;
     },
@@ -73,7 +73,7 @@ it("removes a message after the controller acknowledges it", async () => {
 
 it("keeps a message that the controller did not acknowledge", async () => {
   const queue = new FakeQueue([one]);
-  const handler = handlerOf({ outcome: { status: "in-progress" } });
+  const handler = handlerOf({ outcome: { status: "scheduled" } });
   const poller = new SqsPoller({ client: queue, controller: handler, onError: ignore });
 
   await poller.pollOnce(URL);
