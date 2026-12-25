@@ -1,8 +1,5 @@
 import { expect, it } from "bun:test";
-import {
-  InMemoryChatHistoryRepository,
-  MOCK_SYSTEM_PROMPT,
-} from "../../src/repositories/in-memory-chat-history-repository.ts";
+import { InMemoryChatHistoryRepository } from "../../src/repositories/in-memory-chat-history-repository.ts";
 
 const human = { role: "human" as const, messageId: "m1", text: "hi", receivedAt: 1 };
 const reply = {
@@ -40,13 +37,12 @@ it("moves delivery only from the expected state", async () => {
   expect((await repository.findChat("t", "c"))[0]).toMatchObject({ delivery: "sending" });
 });
 
-it("keeps tenants and chats apart, and returns the system prompt for any tenant", async () => {
+it("keeps tenants and chats apart", async () => {
   const repository = new InMemoryChatHistoryRepository();
   await repository.appendHumanIfAbsent("tenant-a", "c", human);
 
   expect(await repository.findChat("tenant-b", "c")).toEqual([]);
   expect(await repository.findChat("tenant-a", "other")).toEqual([]);
-  expect(await repository.findSystemPrompt()).toBe(MOCK_SYSTEM_PROMPT);
   expect(await repository.findTimeZone()).toBe("America/Sao_Paulo");
 });
 

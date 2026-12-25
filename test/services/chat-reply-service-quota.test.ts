@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { failureOf } from "../support/failure-of.ts";
 import { FakeInference } from "../support/fake-inference.ts";
-import { CHAT, human, NOW, ReplyWorld } from "../support/reply-world.ts";
+import { DUE, human, NOW, ReplyWorld } from "../support/reply-world.ts";
 
 const message = human("m1", 1);
 
@@ -36,12 +36,12 @@ describe("quota of a reply (D58, D74)", () => {
     });
     await world.replyTo([message], 1);
     await world.repository.appendHumanIfAbsent("t", "c", human("m2", 2));
-    expect(await world.service.reply({ ...CHAT, pendingSince: 2 })).toBe("no-quota");
+    expect(await world.service.reply({ ...DUE, pendingSince: 2 })).toBe("no-quota");
 
     world.now = NOW + 31 * 24 * 3_600_000;
     await world.repository.appendHumanIfAbsent("t", "c", human("m3", 3));
 
-    expect(await world.service.reply({ ...CHAT, pendingSince: 3 })).toBe("answered");
+    expect(await world.service.reply({ ...DUE, pendingSince: 3 })).toBe("answered");
     expect(world.inference.requests.at(-1)?.messages.map((entry) => entry.text)).toEqual([
       "text m1",
       "answer",

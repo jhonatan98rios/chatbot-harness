@@ -43,6 +43,8 @@ export interface ChatReplyDeps {
 /** A chat to answer. Unanswered messages older than `pendingSince` are only context (D60, D71). */
 export interface DueChat extends ChatRef {
   readonly pendingSince: number;
+  /** Of the tenant, as it is now (D9). */
+  readonly systemPrompt: string;
 }
 
 /**
@@ -74,10 +76,9 @@ export class ChatReplyService {
     this.delivery = new ReplyDelivery(deps.repository, deps.sender);
   }
 
-  async reply({ tenantId, chatId, pendingSince }: DueChat): Promise<ReplyOutcome> {
+  async reply({ tenantId, chatId, pendingSince, systemPrompt }: DueChat): Promise<ReplyOutcome> {
     const { repository, compactor, now } = this.deps;
     const chat: ChatRef = { tenantId, chatId };
-    const systemPrompt = await repository.findSystemPrompt(tenantId);
     const stored = await this.readSettled(chat);
     const thread = stored && (await compactor.cut(chat, stored, systemPrompt));
     if (thread === undefined) return "in-progress";

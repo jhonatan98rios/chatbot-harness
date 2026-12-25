@@ -25,7 +25,7 @@ Collection: `tenants`. Written by the admin system. Read by the harness.
 | `slug`                | string | Unique. Immutable (D50). Used in the queue name.                                                           |
 | `status`              | enum   | `provisioning`, `active`, and others owned by the admin system. The harness processes only `active` (D59). |
 | `billingStatus`       | enum   | Written by the admin system from Stripe. The harness processes only `active` (D58).                        |
-| `systemPrompt`        | string | AI configuration.                                                                                          |
+| `systemPrompt`        | string | Everything the model knows about the business. Read for each reply (D9). Sent and charged on every call.   |
 | `systemPromptVersion` | number |                                                                                                            |
 | `queueUrl`            | string | SQS FIFO queue of the tenant (D51).                                                                        |
 | `queueArn`            | string |                                                                                                            |

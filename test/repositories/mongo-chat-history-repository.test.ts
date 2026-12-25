@@ -71,7 +71,7 @@ describeMongo("moves delivery only from the expected state", async () => {
   expect((await repository.findChat("t", "c2"))[0]).toMatchObject({ delivery: "sending" });
 });
 
-describeMongo("keeps tenants and chats apart, and returns the mock system prompt", async () => {
+describeMongo("keeps tenants and chats apart", async () => {
   await repository.appendHumanIfAbsent("tenant-a", "c3", human);
 
   expect(await repository.findChat("tenant-b", "c3")).toEqual([]);

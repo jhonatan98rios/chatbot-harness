@@ -28,7 +28,7 @@ Full steps in [docs/architecture.md](docs/architecture.md), section 2. In short:
 2. `MessageIntakeService` checks the tenant (D59). Not active: discarded. Billing not active: stored without a reply. Otherwise one atomic write stores the message and sets the chat's `replyAt` to 10 seconds from now. Each new message postpones it (D71). The SQS message is then deleted (D25).
 3. The reply loop (`src/infra/reply-loop.ts`) looks for due chats every second. `DueChatReplier` claims one, so no other process answers it.
 4. `ChatReplyService` finishes any reply left by an interrupted attempt: `pending` is sent from the stored text, `sending` becomes `unconfirmed` and is not sent again (D45, D46).
-5. It drops the oldest messages of a chat too large to send (D61), takes the pending messages, and reserves quota of replies and tokens for the tenant and the chat (D74); without quota the messages stay stored without a reply (D60). It calls Haiku with the system prompt and the ordered thread (D31, D68), and stores one reply as `pending`, with the messages it answers.
+5. It drops the oldest messages of a chat too large to send (D61), takes the pending messages, and reserves quota of replies and tokens for the tenant and the chat (D74); without quota the messages stay stored without a reply (D60). It calls Haiku with the system prompt of the tenant (D9) and the ordered thread (D31, D68), and stores one reply as `pending`, with the messages it answers.
 6. The state moves to `sending`, the reply is sent, and the state becomes `sent`.
 7. If the chat is large, Haiku summarizes everything before the last exchange, on the same quota (D73).
 
@@ -53,16 +53,16 @@ Dependencies point inward. `dependency-cruiser` enforces the rules (see [docs/qu
 
 ### Ports and adapters
 
-| Port                      | Adapter today                                             | Planned                       |
-| ------------------------- | --------------------------------------------------------- | ----------------------------- |
-| `ChatHistoryRepository`   | `MongoChatHistoryRepository` (system prompt still mocked) | MongoDB (D13)                 |
-| `ReplyScheduleRepository` | `MongoReplyScheduleRepository` (debounce, D71)            | —                             |
-| `Inference`               | `AnthropicInference` (Messages API, Haiku)                | —                             |
-| `Summarizer`              | `AnthropicSummarizer` (compaction, D14)                   | —                             |
-| `TenantRepository`        | `MongoTenantRepository` (read only, D56)                  | —                             |
-| `UsageRepository`         | `MongoUsageRepository` (quota and usage history, D74)     | —                             |
-| `ReplySender`             | `FakeWhatsappSender` (writes to the log file)             | WhatsApp Cloud API (D16, D49) |
-| `QueueClient`             | `AwsSqsQueueClient` (AWS SDK, LocalStack or AWS)          | —                             |
+| Port                      | Adapter today                                         | Planned                       |
+| ------------------------- | ----------------------------------------------------- | ----------------------------- |
+| `ChatHistoryRepository`   | `MongoChatHistoryRepository`                          | —                             |
+| `ReplyScheduleRepository` | `MongoReplyScheduleRepository` (debounce, D71)        | —                             |
+| `Inference`               | `AnthropicInference` (Messages API, Haiku)            | —                             |
+| `Summarizer`              | `AnthropicSummarizer` (compaction, D14)               | —                             |
+| `TenantRepository`        | `MongoTenantRepository` (read only, D56)              | —                             |
+| `UsageRepository`         | `MongoUsageRepository` (quota and usage history, D74) | —                             |
+| `ReplySender`             | `FakeWhatsappSender` (writes to the log file)         | WhatsApp Cloud API (D16, D49) |
+| `QueueClient`             | `AwsSqsQueueClient` (AWS SDK, LocalStack or AWS)      | —                             |
 
 ### State
 
@@ -72,7 +72,7 @@ Dependencies point inward. `dependency-cruiser` enforces the rules (see [docs/qu
 
 ### Storage model
 
-- One MongoDB document per chat, with its entries: human entries (`messageId`, `text`, `receivedAt`) and assistant entries (`replyTo`, `answers`, `text`, `receivedAt`, `delivery`). One Business Context document per tenant (D33).
+- One MongoDB document per chat, with its entries: human entries (`messageId`, `text`, `receivedAt`) and assistant entries (`replyTo`, `answers`, `text`, `receivedAt`, `delivery`). The system prompt, with the business data, is in the tenant document (D9).
 - Human append is a conditional write on `messageId` (D42). No message is answered by two replies, and a reply moves through its `delivery` states with conditional updates (D46).
 - While a reply is scheduled, the document also has `replyAt`, `pendingSince`, `lockedUntil` and `attempts` (D71). `usage` is what the chat used of its quota (D74).
 - The usage of each tenant is in `tenant_usage`, and the history per chat and day in `usage_history`. A separate admin panel will read them: the format is in [docs/tenants.md](docs/tenants.md), section 3.
@@ -153,7 +153,7 @@ Individual scripts: `lint`, `format:check`, `typecheck`, `deps:check`, `dead:che
 
 ### Not built yet
 
-- Tenant system prompt and Business Context read from storage (today: a constant mock).
+- Time zone per tenant (today: America/Sao_Paulo for all).
 - WhatsApp Cloud API send and its error handling (D16, D49).
 - Concurrency limit for inference (`MAX_CONCURRENT_INFERENCES`).
 - Alarm on messages in the dead-letter queue and on given up replies (D30). Today the latter are only logged, as `reply-failed`.

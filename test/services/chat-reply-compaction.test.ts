@@ -3,7 +3,7 @@ import type { AssistantEntry, ChatEntry } from "../../src/domain/chat-entry.ts";
 import { failureOf } from "../support/failure-of.ts";
 import { FakeInference } from "../support/fake-inference.ts";
 import { FakeSummarizer } from "../support/fake-summarizer.ts";
-import { answer, CHAT, human, ReplyWorld } from "../support/reply-world.ts";
+import { answer, DUE, human, ReplyWorld } from "../support/reply-world.ts";
 
 const filler = "x".repeat(400);
 const history = [human("m1", 1, filler), answer("m1", 2, filler)];
@@ -123,13 +123,12 @@ describe("compaction and the quota (D73)", () => {
 });
 
 describe("cut before the reply (D61, D73)", () => {
-  /** Room for the mocked system prompt and little else. */
-  const promptBytes = async () =>
-    new TextEncoder().encode(await new ReplyWorld().repository.findSystemPrompt()).length;
+  /** Room for the system prompt and little else. */
+  const maxBytes = DUE.systemPrompt.length + 300;
   const summary: ChatEntry = { role: "summary", text: "past", receivedAt: 0 };
 
   it("drops the oldest messages, stores the cut, and answers from what is left", async () => {
-    const world = new ReplyWorld({ maxBytes: (await promptBytes()) + 300 });
+    const world = new ReplyWorld({ maxBytes });
 
     expect(await world.replyTo([summary, ...chat], 3)).toBe("answered");
 
@@ -142,7 +141,7 @@ describe("cut before the reply (D61, D73)", () => {
   });
 
   it("cuts even without quota, so a blocked chat stops growing (D47)", async () => {
-    const world = new ReplyWorld({ maxBytes: (await promptBytes()) + 300, limits: { replies: 0 } });
+    const world = new ReplyWorld({ maxBytes, limits: { replies: 0 } });
     expect(await world.replyTo(chat, 3)).toBe("no-quota");
     expect(await world.stored()).toEqual([now]);
   });
@@ -153,7 +152,7 @@ describe("cut before the reply (D61, D73)", () => {
     await world.repository.appendHumanIfAbsent("t", "c", human("m1", 1));
     await world.repository.appendHumanIfAbsent("t", "c", human("m2", 2));
 
-    expect(await world.service.reply({ ...CHAT, pendingSince: 1 })).toBe("in-progress");
+    expect(await world.service.reply({ ...DUE, pendingSince: 1 })).toBe("in-progress");
     expect(world.inference.requests).toHaveLength(0);
   });
 });
@@ -172,7 +171,7 @@ describe("no reply is sent twice (D46)", () => {
     const world = new ReplyWorld({ maxBytes: 9_000 });
 
     await world.replyTo(entries, 5);
-    await world.service.reply({ ...CHAT, pendingSince: 5 });
+    await world.service.reply({ ...DUE, pendingSince: 5 });
 
     expect(world.cuts).toEqual([1]);
     expect(world.sender.sent.map((reply) => reply.text)).toEqual(["stored", "answer"]);
@@ -187,7 +186,7 @@ describe("no reply is sent twice (D46)", () => {
     };
 
     expect(await failureOf(world.replyTo(chat, 3))).toEqual(new Error("storage down"));
-    expect(await world.service.reply({ ...CHAT, pendingSince: 3 })).toBe("nothing-pending");
+    expect(await world.service.reply({ ...DUE, pendingSince: 3 })).toBe("nothing-pending");
     expect(world.sender.sent).toHaveLength(1);
   });
 });

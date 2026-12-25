@@ -55,7 +55,7 @@ A failure in steps 2 to 7 schedules another attempt one minute later, up to 5 (D
 ## 4. Statelessness
 
 - Between messages, the process holds no chat, no dedupe set, no cache, no timer, and no unanswered list (D39, D71).
-- Business Context is read per message (D9).
+- The system prompt, with the Business Context, is read per reply (D9).
 - Connection pools (MongoDB, Anthropic, AWS, WhatsApp) are the only long-lived objects.
 
 ## 5. Storage model
@@ -73,7 +73,7 @@ chats: {
   lockedUntil, attempts,      // only while it is being answered or retried
   usage                       // what the chat used of its quota (tenants.md §3)
 }
-tenants: { tenantId, businessContext }
+tenants: { tenantId, systemPrompt, ... }   // written by the admin system (tenants.md §2)
 ```
 
 - Human append: conditional on no human entry with the same `messageId` (D42).
@@ -86,15 +86,16 @@ tenants: { tenantId, businessContext }
 
 ## 6. Payload
 
-Order: system prompt + tenant Business Context + whole thread in conversation order (D31, D68). Assistant entries are sent as assistant turns.
+Order: system prompt of the tenant, with its Business Context + whole thread in conversation order (D31, D68). Assistant entries are sent as assistant turns.
 
 Token budget: `context_window - system_prompt - business_context - thread - reserved_output - margin`. Exact Haiku window values are not defined here yet.
 
 ## 7. Business Context
 
-- One per tenant, in its own MongoDB document. Read for each message (D9).
+- One per tenant, inside `systemPrompt` of its tenant document (tenants.md §2). Read for each reply, with the check of the tenant (D9, D58).
 - Never copied into chat documents and never compacted.
-- An update takes effect on the next message.
+- An update takes effect on the next reply, with no restart.
+- A blank `systemPrompt` is a failure, not an empty prompt: the chat is not answered, and the attempt is retried (D30).
 
 ## 8. Compaction
 

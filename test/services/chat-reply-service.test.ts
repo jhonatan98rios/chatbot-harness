@@ -5,7 +5,12 @@ import { FakeInference } from "../support/fake-inference.ts";
 import { RecordingReplySender } from "../support/recording-reply-sender.ts";
 import { human, ReplyWorld } from "../support/reply-world.ts";
 
-const chat = { tenantId: "tenant-a", chatId: "chat-1", pendingSince: 0 };
+const chat = {
+  tenantId: "tenant-a",
+  chatId: "chat-1",
+  pendingSince: 0,
+  systemPrompt: "Loja da Ana",
+};
 
 const replyTo = (messageId: string, delivery: AssistantEntry["delivery"]): AssistantEntry => ({
   role: "assistant",
@@ -38,7 +43,7 @@ describe("one reply per burst (D71)", () => {
     expect(await service.reply(chat)).toBe("answered");
 
     expect(inference.requests).toHaveLength(1);
-    expect(inference.requests[0]?.systemPrompt).not.toBe("");
+    expect(inference.requests[0]?.systemPrompt).toBe("Loja da Ana");
     expect(inference.requests[0]?.messages.map((message) => message.text)).toEqual([
       "text m1",
       "text m2",

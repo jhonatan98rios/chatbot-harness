@@ -95,3 +95,38 @@ describe("DueChatReplier claims", () => {
     expect(world.inference.requests).toHaveLength(1);
   });
 });
+
+describe("DueChatReplier system prompt (D9)", () => {
+  it("uses the prompt of each tenant, as it is when the reply is given", async () => {
+    const world = new HarnessWorld([
+      tenantOf(T, { systemPrompt: "Padaria" }),
+      tenantOf("tenant-b", { systemPrompt: "Oficina" }),
+    ]);
+    const harness = world.harness();
+    const answer = async (tenantId: string, id: string) => {
+      await world.receive(harness, tenantId, C, id);
+      world.now += DEBOUNCE_MS;
+      await harness.replier.replyNext(tenantId);
+      return world.inference.requests.at(-1)?.systemPrompt;
+    };
+
+    expect(await answer(T, "m1")).toBe("Padaria");
+    expect(await answer("tenant-b", "m1")).toBe("Oficina");
+    world.tenants[0] = tenantOf(T, { systemPrompt: "Padaria, fechada hoje" });
+    expect(await answer(T, "m2")).toBe("Padaria, fechada hoje");
+  });
+
+  it("does not call the model for a tenant with a blank prompt, and reports it", async () => {
+    const { world, replier } = await dueWorld();
+    world.tenants[0] = tenantOf(T, { systemPrompt: " \n" });
+
+    expect(await replier.replyNext(T)).toBe(true);
+
+    expect(world.inference.requests).toHaveLength(0);
+    expect(world.failures[0]?.error).toEqual(new Error("tenant has no system prompt"));
+    world.tenants[0] = tenantOf(T);
+    world.now += RETRY_POLICY.retryMs;
+    await replier.replyNext(T);
+    expect(world.sender.sent).toHaveLength(1);
+  });
+});

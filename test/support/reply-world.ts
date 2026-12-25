@@ -25,7 +25,9 @@ export interface ReplyWorldOptions {
 /** 2023-11-14T22:13:25Z, which is still 19:13 in São Paulo. */
 export const NOW = 1_700_000_005_000;
 const TODAY = "2023-11-14";
-export const CHAT = { tenantId: "t", chatId: "c" };
+const CHAT = { tenantId: "t", chatId: "c" };
+/** `CHAT` when its reply is due. */
+export const DUE = { ...CHAT, systemPrompt: "prompt" };
 
 /** One chat and the real reply, quota and compaction services over in-memory storage. */
 export class ReplyWorld {
@@ -65,7 +67,7 @@ export class ReplyWorld {
   /** Stores the chat, and answers its messages since `pendingSince`. */
   async replyTo(entries: readonly ChatEntry[], pendingSince: number): Promise<ReplyOutcome> {
     await seedChat(this.repository, CHAT, entries);
-    return this.service.reply({ ...CHAT, pendingSince });
+    return this.service.reply({ ...DUE, pendingSince });
   }
 
   /** What the tenant and the chat used today. */

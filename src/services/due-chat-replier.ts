@@ -68,10 +68,17 @@ export class DueChatReplier {
     }
     // Checked again here: the tenant can change after its message was stored (D58).
     const tenant = await this.deps.tenants.findById(claim.tenantId);
-    if (gateFor(tenant) !== "process") {
+    if (tenant === null || gateFor(tenant) !== "process") {
       return true;
     }
-    return (await this.deps.replies.reply(claim)) !== "in-progress";
+    const { systemPrompt } = tenant;
+    if (systemPrompt.trim() === "") {
+      // Without it, the model would speak for the business knowing nothing about it.
+      throw new Error("tenant has no system prompt");
+    }
+    const { tenantId, chatId, pendingSince } = claim;
+    const outcome = await this.deps.replies.reply({ tenantId, chatId, pendingSince, systemPrompt });
+    return outcome !== "in-progress";
   }
 
   private async fail(claim: ClaimedChat, error: unknown): Promise<void> {

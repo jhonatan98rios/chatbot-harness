@@ -7,7 +7,7 @@ import type {
   ChatRef,
   ReplyRef,
 } from "./chat-history-repository.ts";
-import { MOCK_SYSTEM_PROMPT, MOCK_TIME_ZONE } from "./in-memory-chat-history-repository.ts";
+import { MOCK_TIME_ZONE } from "./in-memory-chat-history-repository.ts";
 
 const DUPLICATE_KEY_ERROR = 11000;
 
@@ -65,7 +65,7 @@ export interface StoredChat {
  * `{ tenantId, chatId }`. Every write is a single-document conditional update, so the
  * dedupe and the delivery transitions are atomic on the server. No lock, no read-then-write.
  *
- * Tenant system prompt and time zone are still the mock constants (D9 is not stored yet).
+ * The time zone of the tenant is still a constant.
  */
 export class MongoChatHistoryRepository implements ChatHistoryRepository {
   constructor(private readonly chats: Collection<StoredChat>) {}
@@ -153,11 +153,6 @@ export class MongoChatHistoryRepository implements ChatHistoryRepository {
       },
     );
     return result.matchedCount === 1;
-  }
-
-  /** The mock returns the same prompt for every tenant; the tenant argument is not needed yet. */
-  findSystemPrompt(): Promise<string> {
-    return Promise.resolve(MOCK_SYSTEM_PROMPT);
   }
 
   findTimeZone(): Promise<string> {

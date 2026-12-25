@@ -1,4 +1,5 @@
 import type { Collection } from "mongodb";
+import { DEV_SYSTEM_PROMPT } from "./dev-system-prompt.ts";
 
 /** Tenant id of the development seed. Its slug follows the LocalStack queue naming (D57). */
 export const DEV_TENANT_ID = "tenant-a";
@@ -29,7 +30,7 @@ export async function seedDevTenant(
         slug: DEV_TENANT_SLUG,
         status: "active",
         billingStatus: "active",
-        systemPrompt: "Development tenant. Replace with the real system prompt.",
+        systemPrompt: DEV_SYSTEM_PROMPT,
         systemPromptVersion: 1,
         queueUrl: queue.queueUrl,
         queueArn: queue.queueArn,

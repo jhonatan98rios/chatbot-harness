@@ -52,8 +52,6 @@ export interface ChatHistoryRepository {
   ): Promise<boolean>;
   /** Sets the delivery state of the reply to `replyTo`, only if it is currently `from`. */
   moveDelivery(ref: ReplyRef, from: Delivery, to: Delivery): Promise<boolean>;
-  /** System prompt of the tenant. The same for all chats of the tenant. */
-  findSystemPrompt(tenantId: string): Promise<string>;
   /** IANA time zone of the tenant's business, e.g. "America/Sao_Paulo". */
   findTimeZone(tenantId: string): Promise<string>;
 }
