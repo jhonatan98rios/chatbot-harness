@@ -4,7 +4,7 @@ Chat harness of the WhatsApp chatbot, in Bun + TypeScript. It receives inbound m
 
 Decisions: [docs/decisions.md](docs/decisions.md). Architecture: [docs/architecture.md](docs/architecture.md). Quality gate: [docs/quality.md](docs/quality.md).
 
-**Status:** first end-to-end path works: SQS → MongoDB → Haiku → fake WhatsApp (log file). The debounce, tenant gateway, daily quota per tenant and per chat, chat compaction, and dead-letter queues are built. Storage is MongoDB (needs `MONGO_URI`); the in-memory repository is for tests only. The WhatsApp connector is a fake that writes to `logs/whatsapp-outbox.log`. Metrics and the real WhatsApp API are not built. See [Status](#status).
+**Status:** first end-to-end path works: SQS → MongoDB → Haiku → fake WhatsApp (log file). The debounce, tenant gateway, quota of replies and tokens per tenant and per chat, chat compaction, and dead-letter queues are built. Storage is MongoDB (needs `MONGO_URI`); the in-memory repository is for tests only. The WhatsApp connector is a fake that writes to `logs/whatsapp-outbox.log`. Metrics and the real WhatsApp API are not built. See [Status](#status).
 
 ## Architecture
 
@@ -28,7 +28,7 @@ Full steps in [docs/architecture.md](docs/architecture.md), section 2. In short:
 2. `MessageIntakeService` checks the tenant (D59). Not active: discarded. Billing not active: stored without a reply. Otherwise one atomic write stores the message and sets the chat's `replyAt` to 10 seconds from now. Each new message postpones it (D71). The SQS message is then deleted (D25).
 3. The reply loop (`src/infra/reply-loop.ts`) looks for due chats every second. `DueChatReplier` claims one, so no other process answers it.
 4. `ChatReplyService` finishes any reply left by an interrupted attempt: `pending` is sent from the stored text, `sending` becomes `unconfirmed` and is not sent again (D45, D46).
-5. It drops the oldest messages of a chat too large to send (D61), takes the pending messages, and reserves quota for the tenant and the chat (D72); without quota the messages stay stored without a reply (D60). It calls Haiku with the system prompt and the ordered thread (D31, D68), and stores one reply as `pending`, with the messages it answers.
+5. It drops the oldest messages of a chat too large to send (D61), takes the pending messages, and reserves quota of replies and tokens for the tenant and the chat (D74); without quota the messages stay stored without a reply (D60). It calls Haiku with the system prompt and the ordered thread (D31, D68), and stores one reply as `pending`, with the messages it answers.
 6. The state moves to `sending`, the reply is sent, and the state becomes `sent`.
 7. If the chat is large, Haiku summarizes everything before the last exchange, on the same quota (D73).
 
@@ -60,8 +60,7 @@ Dependencies point inward. `dependency-cruiser` enforces the rules (see [docs/qu
 | `Inference`               | `AnthropicInference` (Messages API, Haiku)                | —                             |
 | `Summarizer`              | `AnthropicSummarizer` (compaction, D14)                   | —                             |
 | `TenantRepository`        | `MongoTenantRepository` (read only, D56)                  | —                             |
-| `UsageRepository`         | `MongoUsageRepository` (quota of the tenant, D72)         | —                             |
-| `ChatUsageRepository`     | `MongoChatUsageRepository` (quota of each chat, D72)      | —                             |
+| `UsageRepository`         | `MongoUsageRepository` (quota and usage history, D74)     | —                             |
 | `ReplySender`             | `FakeWhatsappSender` (writes to the log file)             | WhatsApp Cloud API (D16, D49) |
 | `QueueClient`             | `AwsSqsQueueClient` (AWS SDK, LocalStack or AWS)          | —                             |
 
@@ -75,12 +74,13 @@ Dependencies point inward. `dependency-cruiser` enforces the rules (see [docs/qu
 
 - One MongoDB document per chat, with its entries: human entries (`messageId`, `text`, `receivedAt`) and assistant entries (`replyTo`, `answers`, `text`, `receivedAt`, `delivery`). One Business Context document per tenant (D33).
 - Human append is a conditional write on `messageId` (D42). No message is answered by two replies, and a reply moves through its `delivery` states with conditional updates (D46).
-- While a reply is scheduled, the document also has `replyAt`, `pendingSince`, `lockedUntil` and `attempts` (D71). `usage` is the quota the chat used today (D72).
+- While a reply is scheduled, the document also has `replyAt`, `pendingSince`, `lockedUntil` and `attempts` (D71). `usage` is what the chat used of its quota (D74).
+- The usage of each tenant is in `tenant_usage`, and the history per chat and day in `usage_history`. A separate admin panel will read them: the format is in [docs/tenants.md](docs/tenants.md), section 3.
 - Compaction replaces the entries it read and keeps the ones that arrived meanwhile (D73). There are no versions.
 
 ### Configuration
 
-- Read by `src/main.ts`: `MONGO_URI` and `ANTHROPIC_API_KEY` (required), `ANTHROPIC_MODEL`, `SQS_ENDPOINT`, `AWS_REGION`, `WHATSAPP_LOG_FILE`, `REPLY_DEBOUNCE_SECONDS`, `QUOTA_TOKENS_PER_DAY`, `QUOTA_CHAT_PERCENT` (D72), `COMPACTION_THRESHOLD_BYTES`, `PROMPT_MAX_BYTES` (D73).
+- Read by `src/main.ts`: `MONGO_URI` and `ANTHROPIC_API_KEY` (required), `ANTHROPIC_MODEL`, `SQS_ENDPOINT`, `AWS_REGION`, `WHATSAPP_LOG_FILE`, `REPLY_DEBOUNCE_SECONDS`, `QUOTA_REPLIES_PER_DAY`, `_WEEK` and `_MONTH`, `QUOTA_TOKENS_PER_DAY`, `_WEEK` and `_MONTH`, `QUOTA_CHAT_PERCENT` (D74), `COMPACTION_THRESHOLD_BYTES`, `PROMPT_MAX_BYTES` (D73).
 - In `.env.example` but not read by code yet: the WhatsApp Cloud API values, `MAX_CONCURRENT_INFERENCES`, `METRICS_PORT`.
 
 ### Open decisions that affect the architecture
@@ -147,7 +147,7 @@ Individual scripts: `lint`, `format:check`, `typecheck`, `deps:check`, `dead:che
 - SQS poller, Anthropic adapter, fake WhatsApp connector writing to a log file (dependency injection in `src/main.ts`).
 - `SqsMessageController`: decodes and validates a message body and hands it to the service.
 - MongoDB adapters for chats, tenants, and usage, with atomic appends (D42) and an atomic quota counter (D58).
-- Tenant gateway (D59, in `MessageIntakeService`), daily quota per tenant and per chat (D58, D62, D72), compaction with a forced cut (D14, D61, D73).
+- Tenant gateway (D59, in `MessageIntakeService`), quota of replies and tokens per day, week and month, per tenant and per chat (D58, D62, D74), compaction with a forced cut (D14, D61, D73).
 - Dead-letter queues for invalid messages and for messages that could not be stored 5 times (D29, D30).
 - Composition root `createHarness(ports)`.
 
@@ -159,6 +159,6 @@ Individual scripts: `lint`, `format:check`, `typecheck`, `deps:check`, `dead:che
 - Alarm on messages in the dead-letter queue and on given up replies (D30). Today the latter are only logged, as `reply-failed`.
 - Prometheus metrics endpoint (`METRICS_PORT`).
 - Logger (`docs/quality.md` requires one; `console` is forbidden in `src/`).
-- A quota per tenant plan: today all tenants have the same limits (D72). OpenAI fallback (D11). Media (out of scope, D10).
+- A quota per tenant plan: today all tenants have the same limits (D74). OpenAI fallback (D11). Media (out of scope, D10).
 - CI (Q5) and gitleaks (installed later).
 - Verification of the Lambda field list against the Lambda (D15).

@@ -1,16 +1,18 @@
 import { describe, expect, it } from "bun:test";
 import { failureOf } from "../support/failure-of.ts";
 import { FakeInference } from "../support/fake-inference.ts";
-import { CHAT, human, NOW, ReplyWorld, TODAY } from "../support/reply-world.ts";
+import { CHAT, human, NOW, ReplyWorld } from "../support/reply-world.ts";
 
 const message = human("m1", 1);
 
-describe("quota of a reply (D58, D72)", () => {
+describe("quota of a reply (D58, D74)", () => {
   it.each([
-    ["the tenant", { limitTokens: 0, chatLimitTokens: 1_000_000 }],
-    ["the chat", { limitTokens: 1_000_000, chatLimitTokens: 0 }],
-  ])("keeps the message and calls nothing when %s has no quota", async (_who, limits) => {
-    const world = new ReplyWorld(limits);
+    ["replies of the tenant", { limits: { replies: 0 } }],
+    ["tokens of the tenant", { limits: { tokens: 0 } }],
+    ["replies of the chat", { chatLimits: { replies: 0 } }],
+    ["tokens of the chat", { chatLimits: { tokens: 0 } }],
+  ])("keeps the message and calls nothing without %s", async (_what, options) => {
+    const world = new ReplyWorld(options);
 
     expect(await world.replyTo([message], 1)).toBe("no-quota");
 
@@ -19,25 +21,24 @@ describe("quota of a reply (D58, D72)", () => {
     expect(await world.stored()).toEqual([message]);
   });
 
-  it("records the actual tokens, for the tenant and the chat, on the tenant's day", async () => {
+  it("counts the reply and its actual tokens, for the tenant and the chat, on its day", async () => {
     const world = new ReplyWorld({ inference: new FakeInference("answer", 0, 40) });
 
     expect(await world.replyTo([message], 1)).toBe("answered");
 
-    expect(await world.usage.consumed("t", TODAY)).toBe(40);
-    expect(world.chatUsage.consumed(CHAT, TODAY)).toBe(40);
+    const used = { replies: 1, tokens: 40 };
+    expect(world.usedToday()).toEqual([used, used]);
   });
 
-  it("answers again the next day, with everything stored meanwhile (D60)", async () => {
+  it("answers again in the next period, with everything stored meanwhile (D60)", async () => {
     const world = new ReplyWorld({
-      inference: new FakeInference("answer", 0, 5_000),
-      limitTokens: 6_000,
+      limits: { replies: 1 },
     });
     await world.replyTo([message], 1);
     await world.repository.appendHumanIfAbsent("t", "c", human("m2", 2));
     expect(await world.service.reply({ ...CHAT, pendingSince: 2 })).toBe("no-quota");
 
-    world.now = NOW + 24 * 3_600_000;
+    world.now = NOW + 31 * 24 * 3_600_000;
     await world.repository.appendHumanIfAbsent("t", "c", human("m3", 3));
 
     expect(await world.service.reply({ ...CHAT, pendingSince: 3 })).toBe("answered");
@@ -56,8 +57,8 @@ describe("quota of a failed reply", () => {
 
     expect(await failureOf(world.replyTo([message], 1))).toEqual(new Error("inference failed"));
 
-    expect(await world.usage.consumed("t", TODAY)).toBe(0);
-    expect(world.chatUsage.consumed(CHAT, TODAY)).toBe(0);
+    const nothing = { replies: 0, tokens: 0 };
+    expect(world.usedToday()).toEqual([nothing, nothing]);
   });
 
   it("charges a billed call that gave no text, and stores no reply (D73)", async () => {
@@ -66,7 +67,7 @@ describe("quota of a failed reply", () => {
     const error = await failureOf(world.replyTo([message], 1));
 
     expect(error).toEqual(new Error("inference returned no text"));
-    expect(await world.usage.consumed("t", TODAY)).toBe(40);
+    expect(world.usedToday()[0]).toEqual({ replies: 0, tokens: 40 });
     expect(await world.stored()).toEqual([message]);
   });
 });

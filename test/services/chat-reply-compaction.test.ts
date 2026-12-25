@@ -3,7 +3,7 @@ import type { AssistantEntry, ChatEntry } from "../../src/domain/chat-entry.ts";
 import { failureOf } from "../support/failure-of.ts";
 import { FakeInference } from "../support/fake-inference.ts";
 import { FakeSummarizer } from "../support/fake-summarizer.ts";
-import { answer, CHAT, human, ReplyWorld, TODAY } from "../support/reply-world.ts";
+import { answer, CHAT, human, ReplyWorld } from "../support/reply-world.ts";
 
 const filler = "x".repeat(400);
 const history = [human("m1", 1, filler), answer("m1", 2, filler)];
@@ -70,16 +70,16 @@ describe("compaction after the reply (D73)", () => {
 });
 
 describe("compaction and the quota (D73)", () => {
-  const spent = async (world: ReplyWorld) => [
-    await world.usage.consumed("t", TODAY),
-    world.chatUsage.consumed(CHAT, TODAY),
+  const used = (tokens: number) => [
+    { replies: 1, tokens },
+    { replies: 1, tokens },
   ];
   const inference = () => new FakeInference("answer", 0, 100);
 
   it("charges the summary to the tenant and the chat", async () => {
     const world = new ReplyWorld({ thresholdBytes, inference: inference() });
     await world.replyTo(chat, 3);
-    expect(await spent(world)).toEqual([107, 107]);
+    expect(world.usedToday()).toEqual(used(107));
   });
 
   it("charges a summary that was billed but cut short, and keeps the chat (D14)", async () => {
@@ -88,7 +88,7 @@ describe("compaction and the quota (D73)", () => {
 
     expect(await world.replyTo(chat, 3)).toBe("answered");
 
-    expect(await spent(world)).toEqual([107, 107]);
+    expect(world.usedToday()).toEqual(used(107));
     expect(await world.stored()).toHaveLength(4);
   });
 
@@ -98,16 +98,16 @@ describe("compaction and the quota (D73)", () => {
 
     expect(await world.replyTo(chat, 3)).toBe("answered");
 
-    expect(await spent(world)).toEqual([100, 100]);
+    expect(world.usedToday()).toEqual(used(100));
     expect(await world.stored()).toHaveLength(4);
   });
 
   it("does not summarize without quota: the reply still goes out", async () => {
-    const limitTokens = 5_000;
+    const tokens = 5_000;
     const world = new ReplyWorld({
       thresholdBytes,
-      limitTokens,
-      inference: new FakeInference("answer", 0, limitTokens),
+      limits: { tokens },
+      inference: new FakeInference("answer", 0, tokens),
     });
 
     expect(await world.replyTo(chat, 3)).toBe("answered");
@@ -142,7 +142,7 @@ describe("cut before the reply (D61, D73)", () => {
   });
 
   it("cuts even without quota, so a blocked chat stops growing (D47)", async () => {
-    const world = new ReplyWorld({ maxBytes: (await promptBytes()) + 300, limitTokens: 0 });
+    const world = new ReplyWorld({ maxBytes: (await promptBytes()) + 300, limits: { replies: 0 } });
     expect(await world.replyTo(chat, 3)).toBe("no-quota");
     expect(await world.stored()).toEqual([now]);
   });

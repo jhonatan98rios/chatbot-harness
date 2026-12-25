@@ -1,5 +1,6 @@
 import type { ThreadMessage } from "../../src/domain/thread-message.ts";
-import type { Summarizer, SummaryResult } from "../../src/services/chat-compactor.ts";
+import type { Summarizer } from "../../src/services/chat-compactor.ts";
+import type { ModelCall } from "../../src/services/quota-guard.ts";
 
 /**
  * Test double of Summarizer. Records every call and answers with `summary` and `tokens`. `cutShort`
@@ -18,10 +19,14 @@ export class FakeSummarizer implements Summarizer {
     private readonly tokens = 7,
   ) {}
 
-  async summarize(messages: readonly ThreadMessage[]): Promise<SummaryResult> {
+  async summarize(messages: readonly ThreadMessage[]): Promise<ModelCall> {
     this.calls.push(messages);
     await this.meanwhile();
     if (this.down) throw new Error("model down");
-    return { text: this.cutShort ? undefined : this.summary, tokens: this.tokens };
+    return {
+      text: this.cutShort ? undefined : this.summary,
+      inputTokens: this.tokens,
+      outputTokens: 0,
+    };
   }
 }

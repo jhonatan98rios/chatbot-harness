@@ -4,13 +4,13 @@ import { MongoClient } from "mongodb";
 import { AnthropicInference, AnthropicSummarizer } from "./infra/anthropic-inference.ts";
 import { AwsSqsQueueClient } from "./infra/aws-sqs-queue-client.ts";
 import { positiveIntegerEnv, requireEnv } from "./infra/env.ts";
+import { quotaEnv } from "./infra/quota-env.ts";
 import { createFileLogSink } from "./infra/file-log.ts";
 import { FakeWhatsappSender } from "./infra/fake-whatsapp-sender.ts";
 import { ReplyLoop } from "./infra/reply-loop.ts";
 import { SqsPoller } from "./infra/sqs-poller.ts";
 import { createHarness } from "./index.ts";
 import { MongoChatHistoryRepository } from "./repositories/mongo-chat-history-repository.ts";
-import { MongoChatUsageRepository } from "./repositories/mongo-chat-usage-repository.ts";
 import { MongoReplyScheduleRepository } from "./repositories/mongo-reply-schedule-repository.ts";
 import { LoggingMessageHandler } from "./infra/logging-message-handler.ts";
 import { TenantBoundHandler } from "./infra/tenant-bound-handler.ts";
@@ -31,11 +31,7 @@ const REPLY_IDLE_MS = 1000;
 const ANTHROPIC_LIMITS = { timeout: 30_000, maxRetries: 1 };
 const RETRY_POLICY = { lockMs: 300_000, retryMs: 60_000, maxAttempts: 5 };
 
-// Set by the owner (D72, D73). Each one has an environment variable.
-/** Daily quota of a tenant, in input tokens of Haiku 5.5: about R$1.67, or R$50 a month. */
-const DEFAULT_QUOTA_TOKENS_PER_DAY = 2_900_000;
-/** Most of the daily quota that one chat can use, in percent. */
-const DEFAULT_QUOTA_CHAT_PERCENT = 20;
+// Set by the owner (D73). Each one has an environment variable.
 /** Size of a chat's older entries above which they are summarized. */
 const DEFAULT_COMPACTION_THRESHOLD_BYTES = 40_000;
 /**
@@ -44,12 +40,6 @@ const DEFAULT_COMPACTION_THRESHOLD_BYTES = 40_000;
  */
 const DEFAULT_PROMPT_MAX_BYTES = 90_000;
 
-const limitTokens = positiveIntegerEnv(
-  Bun.env,
-  "QUOTA_TOKENS_PER_DAY",
-  DEFAULT_QUOTA_TOKENS_PER_DAY,
-);
-const chatPercent = positiveIntegerEnv(Bun.env, "QUOTA_CHAT_PERCENT", DEFAULT_QUOTA_CHAT_PERCENT);
 const compactionThresholdBytes = positiveIntegerEnv(
   Bun.env,
   "COMPACTION_THRESHOLD_BYTES",
@@ -77,7 +67,11 @@ const queues = tenants.flatMap((tenant) =>
 if (queues.length === 0) {
   throw new Error("no active tenant with a queue in the tenants collection");
 }
-const usage = new MongoUsageRepository(mongo.db().collection("usage"));
+const usage = new MongoUsageRepository({
+  tenants: mongo.db().collection("tenant_usage"),
+  chats: mongo.db().collection("chats"),
+  history: mongo.db().collection("usage_history"),
+});
 await usage.ensureIndexes();
 const anthropic = new Anthropic({
   apiKey: requireEnv(Bun.env, "ANTHROPIC_API_KEY"),
@@ -94,8 +88,7 @@ const harness = createHarness({
     log.write({ event: "reply-failed", ...failure, message: messageOf(error) }),
   tenants: tenantRepository,
   usage,
-  chatUsage: new MongoChatUsageRepository(mongo.db().collection("chats")),
-  quota: { limitTokens, chatLimitTokens: Math.floor((limitTokens * chatPercent) / 100) },
+  quota: quotaEnv(Bun.env),
   inference: new AnthropicInference(anthropic.messages, { model, maxTokens: MAX_OUTPUT_TOKENS }),
   sender: new FakeWhatsappSender(log),
   summarizer: new AnthropicSummarizer(anthropic.messages, { model, maxTokens: SUMMARY_MAX_TOKENS }),

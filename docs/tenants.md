@@ -1,6 +1,6 @@
 # Tenants in the Bun Harness
 
-Scope of tenant handling in this repository. Decisions D50, D51, D55–D62, D72, and D73 in `decisions.md` apply.
+Scope of tenant handling in this repository. Decisions D50, D51, D55–D62, and D72–D74 in `decisions.md` apply.
 
 ## 1. Scope
 
@@ -35,18 +35,55 @@ Tenant configuration must not be duplicated across services.
 
 ## 3. Usage Quota
 
-Two counters limit each Haiku call, replies and summaries alike (D72, D73). Both are written only by the harness, and both start again each day in the tenant's time zone.
+Every Haiku call, for a reply or a summary, is limited by the quota of its tenant and of its chat (D72, D73, D74).
 
-| Counter    | Where                                                    | Limit                                                 |
-| ---------- | -------------------------------------------------------- | ----------------------------------------------------- |
-| The tenant | `usage` collection, one document per tenant and day      | `QUOTA_TOKENS_PER_DAY`                                |
-| Each chat  | `usage: { period, consumed }` in the chat's own document | `QUOTA_CHAT_PERCENT` of the limit of the whole tenant |
+| Meter   | Counts                                                           | Day       | Week       | Month      |
+| ------- | ---------------------------------------------------------------- | --------- | ---------- | ---------- |
+| Replies | Replies generated. Meta charges for each one delivered.          | 140       | 700        | 3,000      |
+| Tokens  | Price of the calls, in Haiku input tokens. An output token is 5. | 4,100,000 | 20,500,000 | 88,000,000 |
 
-- The unit is the price of one Haiku input token. An output token counts as 5. The prompt cap (D61) keeps every call in the price range where this holds.
-- Before a call: one conditional update per counter, which increments it only if it stays under the limit. The reservation is the estimated input (UTF-8 bytes / 3) plus the output limit. If either counter refuses, there is no call: a message stays stored without a reply (D59), and a chat is not summarized.
-- After the response: both counters are corrected to the actual usage. The estimate can be low for dense text, so a day can end above the limit by part of one call.
-- If the call fails and reports no usage, the reservation is returned (D62). A call that was billed stays charged, even if its result cannot be used.
+- All limits apply at the same time. A chat has 20% of each one (`QUOTA_CHAT_PERCENT`).
+- The day, the week (from Monday) and the month follow the tenant's time zone.
+- Before a call: one conditional update for the chat and one for the tenant, each adding to its three windows only if all of them stay under the limit. The reservation is one reply, plus the estimated input (UTF-8 bytes / 3) and the output limit. If either refuses, there is no call: a message stays stored without a reply (D59), and a chat is not summarized.
+- After the call: the counters are corrected to the actual usage. The estimate can be low for dense text, so a window can end above its limit by part of one call.
+- If the call fails and reports no usage, the reservation is returned (D62). A call that was billed keeps its tokens charged, even if its result cannot be used.
 - The limits are the same for every tenant. They come from the environment, not from the tenant document.
+
+### Data for the admin panel
+
+The panel is a separate Next.js application. It is not part of this repository, and the harness has no page or API for it. The harness writes the data below to MongoDB, and the panel only reads it.
+
+`tenant_usage`, one document per tenant, from its first call:
+
+```
+{
+  tenantId,
+  limits: { day: { replies, tokens }, week: { replies, tokens }, month: { replies, tokens } },
+  day:   { period: "2026-12-24", replies, tokens },
+  week:  { period: "2026-12-21", replies, tokens },   // the Monday it starts on
+  month: { period: "2026-12",    replies, tokens },
+  updatedAt                                           // date
+}
+```
+
+`chats`, field `usage`: the same fields for each chat, without `tenantId`. Its `limits` are the ones of the chat.
+
+`usage_history`, one document per chat and day, deleted after 366 days:
+
+```
+{ tenantId, chatId, day: "2026-12-24", replies, refused, tokens, inputTokens, outputTokens, createdAt }
+```
+
+- `refused`: times the chat was due for a reply and there was no quota.
+- `inputTokens` and `outputTokens`: as billed by Anthropic, to compute the real cost with the prices of the day.
+
+Rules for the reader:
+
+- **A counter is reset only by the next call.** If its `period` is not the current one, its value is zero.
+- Read the limits from `limits`. They are the ones the harness applied last.
+- While a call runs, the counters include its reservation, so they can go down a little when it ends.
+- When listing chats, leave out `entries`: it holds the conversation.
+- Every query includes `tenantId` (§7).
 
 ## 4. Chats
 
@@ -65,7 +102,7 @@ Unchanged from the architecture. Every chat document has `tenantId`. Every query
 The Lambda publishes every message. The harness gateway runs first (D59):
 
 - Tenant not `active`: discard. Acknowledge, store nothing, no reply.
-- `billingStatus` not `active`, or quota exhausted: persist the message in MongoDB, no Haiku call, no reply, no compaction. Acknowledge. The next message from the chat with quota gets a reply to the whole thread (D60), without its oldest messages if it is too large (D61). The quota can be that of the tenant or that of the chat (D72).
+- `billingStatus` not `active`, or quota exhausted: persist the message in MongoDB, no Haiku call, no reply, no compaction. Acknowledge. The next message from the chat with quota gets a reply to the whole thread (D60), without its oldest messages if it is too large (D61). The quota can be that of the tenant or that of the chat (D74).
 - Invalid messages (not JSON, failed contract, or a `tenantId` that does not match the queue's tenant) are copied to the dead-letter queue and then deleted from the main queue. They are not retried (D29).
 - A message that could not be stored (MongoDB error) is not acknowledged. SQS redelivers it. After 5 receives the redrive policy moves it to the dead-letter queue (D30).
 - Errors while answering (MongoDB, Haiku, WhatsApp) are retried from the chat document, up to 5 attempts, and then logged (D30, D71). They never reach the dead-letter queue. The DLQ is not used for gateway outcomes.

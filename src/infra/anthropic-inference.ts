@@ -5,8 +5,8 @@ import type {
   InferenceResult,
 } from "../services/chat-reply-service.ts";
 import type { ThreadMessage } from "../domain/thread-message.ts";
-import type { Summarizer, SummaryResult } from "../services/chat-compactor.ts";
-import { quotaTokens } from "../domain/usage.ts";
+import type { Summarizer } from "../services/chat-compactor.ts";
+import type { ModelCall } from "../services/quota-guard.ts";
 
 /** The part of a Messages API response this adapter reads. */
 interface MessageResponse {
@@ -40,9 +40,9 @@ function textOf(response: MessageResponse): string {
     .trim();
 }
 
-/** What the call cost, in quota tokens. */
-function tokensOf({ usage }: MessageResponse): number {
-  return quotaTokens(usage.input_tokens, usage.output_tokens);
+/** What the call was billed for. */
+function billed({ usage }: MessageResponse): Pick<ModelCall, "inputTokens" | "outputTokens"> {
+  return { inputTokens: usage.input_tokens, outputTokens: usage.output_tokens };
 }
 
 /** Current date, weekday and time in the given time zone, e.g. "Saturday, 2026-12-19 14:32 (America/Sao_Paulo)". */
@@ -84,7 +84,7 @@ export class AnthropicInference implements Inference {
       system: `${request.systemPrompt}\nCurrent date and time: ${describeMoment(request.sentAt, request.timeZone)}.`,
       messages: toTurns(request.messages),
     });
-    return { text: textOf(response), tokens: tokensOf(response) };
+    return { text: textOf(response), ...billed(response) };
   }
 }
 
@@ -137,7 +137,7 @@ export class AnthropicSummarizer implements Summarizer {
     return this.options.maxTokens;
   }
 
-  async summarize(messages: readonly ThreadMessage[]): Promise<SummaryResult> {
+  async summarize(messages: readonly ThreadMessage[]): Promise<ModelCall> {
     const response = await this.api.create({
       model: this.options.model,
       max_tokens: this.options.maxTokens,
@@ -148,6 +148,6 @@ export class AnthropicSummarizer implements Summarizer {
     // The summary replaces the chat for good. One cut at `max_tokens`, or a refusal, would lose
     // history, so it is not returned and the chat is kept (D14). The call was billed all the same.
     const text = response.stop_reason === "end_turn" ? textOf(response) : "";
-    return { text: text === "" ? undefined : text, tokens: tokensOf(response) };
+    return { text: text === "" ? undefined : text, ...billed(response) };
   }
 }

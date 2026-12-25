@@ -18,27 +18,23 @@ describe("tenant isolation", () => {
     expect(world.sender.sent.map((reply) => reply.tenantId)).toEqual([A]);
   });
 
-  it("stops a chat at its share of the quota, and still answers the others (D72)", async () => {
+  it("stops a chat at its share of the quota, and still answers the others (D74)", async () => {
     const world = new HarnessWorld([tenantOf(A)]);
-    // One reply is about 1,800 tokens reserved and 100 used, so a chat gets a few replies.
-    const harness = world.harness(1_000_000, 2_200);
-    const answeredChats = async (chatId: string, ids: string[]) => {
-      for (const id of ids) {
-        await world.receive(harness, A, chatId, `${chatId}-${id}`);
+    const harness = world.harness({}, { replies: 3 });
+    const sentTo = async (chatId: string, messages: number) => {
+      for (let index = 0; index < messages; index++) {
+        await world.receive(harness, A, chatId, `${chatId}-${String(world.now)}`);
         world.now += DEBOUNCE_MS;
         await harness.replier.replyNext(A);
       }
       return world.sender.sent.filter((reply) => reply.chatId === chatId).length;
     };
-    const flood = Array.from({ length: 20 }, (_, index) => `m${String(index)}`);
 
-    const sent = await answeredChats("flood", flood);
-
-    expect(sent).toBeGreaterThan(0);
-    expect(sent).toBeLessThan(flood.length);
-    expect(await answeredChats("normal", ["m1"])).toBe(1);
-    world.now += 24 * 3_600_000;
-    expect(await answeredChats("flood", ["next-day"])).toBe(sent + 1);
+    expect(await sentTo("flood", 10)).toBe(3);
+    expect(await sentTo("normal", 1)).toBe(1);
+    // Another month, so every window starts again.
+    world.now += 31 * 24 * 3_600_000;
+    expect(await sentTo("flood", 1)).toBe(4);
   });
 });
 
@@ -79,7 +75,7 @@ describe("gateway end-to-end", () => {
 
   it("answers with the whole backlog once quota returns (D60)", async () => {
     const world = new HarnessWorld([tenantOf(A)]);
-    const blocked = world.harness(0);
+    const blocked = world.harness({ replies: 0 });
     for (const id of ["m1", "m2"]) {
       await world.receive(blocked, A, C, id);
       world.now += DEBOUNCE_MS;

@@ -1,89 +1,148 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { type Db, MongoClient } from "mongodb";
-import type { StoredChat } from "../../src/repositories/mongo-chat-history-repository.ts";
-import { MongoChatUsageRepository } from "../../src/repositories/mongo-chat-usage-repository.ts";
+import type { Usage } from "../../src/domain/quota.ts";
 import { MongoUsageRepository } from "../../src/repositories/mongo-usage-repository.ts";
+import type { UsageOwner } from "../../src/repositories/usage-repository.ts";
+import { everyWindow } from "../support/quota-limits.ts";
 
 // Runs only when MONGO_TEST_URI is set (a disposable server, never the production MONGO_URI).
 const uri = Bun.env.MONGO_TEST_URI;
 const describeMongo = describe.skipIf(uri === undefined);
 
+const THURSDAY = { day: "2026-12-24", week: "2026-12-21", month: "2026-12" };
+const FRIDAY = { ...THURSDAY, day: "2026-12-25" };
+const LIMITS = everyWindow({ replies: 100, tokens: 1_000 });
+const one = (tokens: number): Usage => ({ replies: 1, tokens });
+
 let client: MongoClient | undefined;
-let testDb: Db | undefined;
-let repository: MongoUsageRepository | undefined;
+let db: Db;
+let usage: MongoUsageRepository;
 
 beforeAll(async () => {
   if (uri === undefined) return;
   client = new MongoClient(uri);
   await client.connect();
-  testDb = client.db(`harness_test_${crypto.randomUUID().replaceAll("-", "")}`);
-  repository = new MongoUsageRepository(testDb.collection("usage"));
-  await repository.ensureIndexes();
+  db = client.db(`harness_test_${crypto.randomUUID().replaceAll("-", "")}`);
+  usage = new MongoUsageRepository({
+    tenants: db.collection("tenant_usage"),
+    chats: db.collection("chats"),
+    history: db.collection("usage_history"),
+  });
+  await usage.ensureIndexes();
 });
 
 afterAll(async () => {
-  if (testDb !== undefined) await testDb.dropDatabase();
-  await client?.close();
+  if (client === undefined) return;
+  await db.dropDatabase();
+  await client.close();
 });
 
-describeMongo("MongoUsageRepository", () => {
-  it("never lets concurrent reservations pass the limit", async () => {
-    const usage = repository;
-    if (usage === undefined) throw new Error("repository not initialised");
-    const attempts = Array.from({ length: 50 }, () => usage.reserve("t-race", "2026-12", 10, 100));
-    const results = await Promise.all(attempts);
-    expect(results.filter(Boolean)).toHaveLength(10);
-    expect(await usage.consumed("t-race", "2026-12")).toBe(100);
-  });
+/** The document the panel will read. A chat has its counters in `usage`. */
+async function stored({ tenantId, chatId }: UsageOwner): Promise<unknown> {
+  const projection = { _id: 0 };
+  if (chatId === undefined)
+    return db.collection("tenant_usage").findOne({ tenantId }, { projection });
+  const chat = await db.collection("chats").findOne({ tenantId, chatId }, { projection });
+  const counters: unknown = chat?.usage;
+  return counters;
+}
 
-  it("rejects once the counter is at the limit, without throwing", async () => {
-    const usage = repository;
-    if (usage === undefined) throw new Error("repository not initialised");
-    await usage.reserve("t-full", "2026-12", 100, 100);
-    expect(await usage.reserve("t-full", "2026-12", 1, 100)).toBe(false);
-  });
+/** An owner of each kind. The chat already exists, as it does when it is answered. */
+async function ownerOf(kind: string, tenantId: string): Promise<UsageOwner> {
+  if (kind === "tenant") return { tenantId };
+  await db.collection("chats").insertOne({ tenantId, chatId: "c", entries: [] });
+  return { tenantId, chatId: "c" };
+}
 
-  it("refunds and adjusts counters", async () => {
-    const usage = repository;
-    if (usage === undefined) throw new Error("repository not initialised");
-    await usage.reserve("t-adj", "2026-12", 500, 1000);
-    await usage.adjust("t-adj", "2026-12", -400);
-    expect(await usage.consumed("t-adj", "2026-12")).toBe(100);
-  });
-});
-
-describeMongo("MongoChatUsageRepository (D72)", () => {
-  const chat = { tenantId: "t", chatId: "c" };
-
-  async function setup(name: string) {
-    if (testDb === undefined) throw new Error("database not initialised");
-    const chats = testDb.collection<StoredChat>(name);
-    await chats.insertMany([
-      { ...chat, entries: [] },
-      { ...chat, tenantId: "other", entries: [] },
-    ]);
-    const usageOf = async (tenantId: string) => (await chats.findOne({ tenantId }))?.usage;
-    return { usage: new MongoChatUsageRepository(chats), usageOf };
-  }
-
-  it("never lets concurrent reservations pass the limit, and keeps tenants apart", async () => {
-    const { usage, usageOf } = await setup("chat-race");
-    const attempts = Array.from({ length: 50 }, () => usage.reserve(chat, "2026-12-24", 10, 100));
+describeMongo.each(["tenant", "chat"])("MongoUsageRepository counters of a %s (D74)", (kind) => {
+  it("never lets concurrent reservations pass a limit, from the first one", async () => {
+    const owner = await ownerOf(kind, `${kind}-race`);
+    const attempts = Array.from({ length: 40 }, () =>
+      usage.reserve(owner, THURSDAY, one(100), LIMITS),
+    );
 
     expect((await Promise.all(attempts)).filter(Boolean)).toHaveLength(10);
-    expect(await usageOf("t")).toEqual({ period: "2026-12-24", consumed: 100 });
-    expect(await usageOf("other")).toBeUndefined();
+
+    const used = { replies: 10, tokens: 1_000 };
+    expect(await stored(owner)).toMatchObject({
+      limits: LIMITS,
+      day: { period: "2026-12-24", ...used },
+      week: { period: "2026-12-21", ...used },
+      month: { period: "2026-12", ...used },
+    });
   });
 
-  it("starts from zero in another period, and ignores a late correction of the old one", async () => {
-    const { usage, usageOf } = await setup("chat-period");
-    expect(await usage.reserve(chat, "2026-12-24", 101, 100)).toBe(false);
-    await usage.reserve(chat, "2026-12-24", 100, 100);
-    await usage.adjust(chat, "2026-12-24", -30);
-    expect(await usageOf("t")).toEqual({ period: "2026-12-24", consumed: 70 });
+  it("refuses when any window is full, and starts only a new period from zero", async () => {
+    const owner = await ownerOf(kind, `${kind}-windows`);
+    const limits = { ...LIMITS, day: one(500), week: { replies: 2, tokens: 1_000 } };
 
-    expect(await usage.reserve(chat, "2026-12-25", 40, 100)).toBe(true);
-    await usage.adjust(chat, "2026-12-24", -40);
-    expect(await usageOf("t")).toEqual({ period: "2026-12-25", consumed: 40 });
+    expect(await usage.reserve(owner, THURSDAY, one(501), limits)).toBe(false);
+    expect(await usage.reserve(owner, THURSDAY, one(10), limits)).toBe(true);
+    expect(await usage.reserve(owner, THURSDAY, one(10), limits)).toBe(false);
+    expect(await usage.reserve(owner, FRIDAY, one(10), limits)).toBe(true);
+    expect(await stored(owner)).toMatchObject({
+      day: { period: "2026-12-25", replies: 1, tokens: 10 },
+      week: { replies: 2, tokens: 20 },
+    });
+    expect(await usage.reserve(owner, { ...FRIDAY, day: "2026-12-26" }, one(10), limits)).toBe(
+      false,
+    );
+  });
+
+  it("corrects only the counters still in the period of the call", async () => {
+    const owner = await ownerOf(kind, `${kind}-adjust`);
+    await usage.reserve(owner, THURSDAY, one(100), LIMITS);
+    await usage.reserve(owner, FRIDAY, one(100), LIMITS);
+
+    await usage.adjust(owner, THURSDAY, { replies: -1, tokens: -30 });
+
+    expect(await stored(owner)).toMatchObject({
+      day: { period: "2026-12-25", replies: 1, tokens: 100 },
+      week: { period: "2026-12-21", replies: 1, tokens: 170 },
+      month: { period: "2026-12", replies: 1, tokens: 170 },
+    });
+  });
+});
+
+describeMongo("MongoUsageRepository documents", () => {
+  it("does not create a chat, and keeps the messages of the one it counts", async () => {
+    expect(await usage.reserve({ tenantId: "x", chatId: "no" }, THURSDAY, one(1), LIMITS)).toBe(
+      false,
+    );
+    expect(await db.collection("chats").countDocuments({ tenantId: "x" })).toBe(0);
+    const owner = await ownerOf("chat", "keeps");
+    await usage.reserve(owner, THURSDAY, one(1), LIMITS);
+    expect(await db.collection("chats").findOne({ tenantId: "keeps" })).toMatchObject({
+      entries: [],
+    });
+  });
+
+  it("adds up the history of a chat by day, and keeps tenants apart", async () => {
+    const record = { replies: 1, refused: 0, tokens: 20, inputTokens: 5, outputTokens: 3 };
+    const chat = { tenantId: "h1", chatId: "c" };
+    await Promise.all([
+      usage.record(chat, "2026-12-24", record),
+      usage.record(chat, "2026-12-24", { ...record, replies: 0, refused: 1 }),
+      usage.record(chat, "2026-12-25", record),
+      usage.record({ ...chat, tenantId: "h2" }, "2026-12-24", record),
+    ]);
+
+    const projection = { _id: 0, createdAt: 0 };
+    const days = db.collection("usage_history").find({ tenantId: "h1" }, { projection });
+    const sorted = (await days.toArray()).toSorted((a, b) =>
+      String(a.day).localeCompare(String(b.day)),
+    );
+    expect(sorted).toMatchObject([
+      {
+        ...chat,
+        day: "2026-12-24",
+        ...record,
+        refused: 1,
+        tokens: 40,
+        inputTokens: 10,
+        outputTokens: 6,
+      },
+      { ...chat, day: "2026-12-25", ...record },
+    ]);
   });
 });

@@ -2,22 +2,19 @@ import type { ChatEntry, HumanEntry } from "../domain/chat-entry.ts";
 import { cutOldest, planCompaction } from "../domain/compaction-plan.ts";
 import type { ThreadMessage } from "../domain/thread-message.ts";
 import { byteSize, toThreadMessages } from "../domain/thread.ts";
-import { estimateTokens, quotaTokens, utf8Length } from "../domain/usage.ts";
+import { quotaTokens, type QuotaPeriods } from "../domain/quota.ts";
+import { estimateTokens, utf8Length } from "../domain/text-size.ts";
 import type { ChatHistoryRepository, ChatRef } from "../repositories/chat-history-repository.ts";
-import type { QuotaGuard } from "./quota-guard.ts";
+import type { ModelCall, QuotaGuard } from "./quota-guard.ts";
 
-/** A summary and the quota tokens its call consumed. */
-export interface SummaryResult {
-  /** Undefined when the call was billed but gave no complete summary. */
-  readonly text: string | undefined;
-  readonly tokens: number;
-}
-
-/** Port for the compaction model call. Rejects when the call failed and reported no usage. */
+/**
+ * Port for the compaction model call. Rejects when the call failed and reported no usage. Resolves
+ * without `text` when the call was billed but gave no complete summary.
+ */
 export interface Summarizer {
   /** Most output tokens of a summary. Used to reserve quota before the call. */
   readonly maxSummaryTokens: number;
-  summarize(messages: readonly ThreadMessage[]): Promise<SummaryResult>;
+  summarize(messages: readonly ThreadMessage[]): Promise<ModelCall>;
 }
 
 /** Hard limit of a prompt (D61, D73). The oldest messages above it are dropped. */
@@ -41,7 +38,7 @@ export interface Compactor {
   /** After the reply to `answered`: summarizes what came before it, if large and if quota allows. */
   compact(
     chat: ChatRef,
-    period: string,
+    periods: QuotaPeriods,
     thread: readonly ChatEntry[],
     answered: readonly HumanEntry[],
   ): Promise<void>;
@@ -81,13 +78,13 @@ export class ChatCompactor implements Compactor {
 
   async compact(
     chat: ChatRef,
-    period: string,
+    periods: QuotaPeriods,
     thread: readonly ChatEntry[],
     answered: readonly HumanEntry[],
   ): Promise<void> {
     const older = planCompaction(thread, answered, this.deps.thresholdBytes);
     if (older === undefined) return;
-    const text = await this.summarize(chat, period, older);
+    const text = await this.summarize(chat, periods, older);
     if (text === undefined) return;
     // A reply can be newer than the messages answered after it. The summary must still sort before
     // them, so its time never passes the first one.
@@ -104,15 +101,15 @@ export class ChatCompactor implements Compactor {
   /** Undefined without quota, or when the call gave no summary. */
   private async summarize(
     chat: ChatRef,
-    period: string,
+    periods: QuotaPeriods,
     older: readonly ChatEntry[],
   ): Promise<string | undefined> {
     const { summarizer, quota } = this.deps;
     const messages = toThreadMessages(older);
     const input = estimateTokens(JSON.stringify(messages));
-    const tokens = quotaTokens(input, summarizer.maxSummaryTokens);
+    const most = { replies: 0, tokens: quotaTokens(input, summarizer.maxSummaryTokens) };
     try {
-      return (await quota.run(chat, period, tokens, () => summarizer.summarize(messages)))?.text;
+      return (await quota.run(chat, periods, most, () => summarizer.summarize(messages)))?.text;
     } catch {
       // The reply was already sent. The chat is kept as it is (D14).
       return undefined;

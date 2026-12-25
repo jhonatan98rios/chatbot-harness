@@ -1,10 +1,11 @@
 import type { AssistantEntry, ChatEntry } from "../domain/chat-entry.ts";
 import type { ThreadMessage } from "../domain/thread-message.ts";
 import { messagesToAnswer, toThreadMessages } from "../domain/thread.ts";
-import { estimateTokens, periodFor, quotaTokens } from "../domain/usage.ts";
+import { periodsFor, quotaTokens, type QuotaPeriods } from "../domain/quota.ts";
+import { estimateTokens } from "../domain/text-size.ts";
 import type { ChatHistoryRepository, ChatRef } from "../repositories/chat-history-repository.ts";
 import type { Compactor } from "./chat-compactor.ts";
-import type { QuotaGuard } from "./quota-guard.ts";
+import type { ModelCall, QuotaGuard } from "./quota-guard.ts";
 import { ReplyDelivery, type ReplySender } from "./reply-delivery.ts";
 
 export interface InferenceRequest {
@@ -17,11 +18,9 @@ export interface InferenceRequest {
   readonly messages: readonly ThreadMessage[];
 }
 
-/** A reply and the quota tokens its call consumed. */
-export interface InferenceResult {
-  /** Empty when the call was billed but gave no reply. */
+/** A reply and what it cost. `text` is empty when the call was billed but gave no reply. */
+export interface InferenceResult extends ModelCall {
   readonly text: string;
-  readonly tokens: number;
 }
 
 /** Port for inference. Rejects when the call failed and reported no usage. */
@@ -50,7 +49,7 @@ export interface DueChat extends ChatRef {
  * - `answered`: one reply to all the pending messages was sent.
  * - `nothing-pending`: every message already had a reply.
  * - `no-quota`: quota of the tenant or of the chat used up. The messages stay stored, without a
- *   reply (D59, D60, D72).
+ *   reply (D59, D60, D74).
  * - `in-progress`: another worker is answering the chat. Check it again later.
  */
 export type ReplyOutcome = "answered" | "nothing-pending" | "no-quota" | "in-progress";
@@ -88,9 +87,9 @@ export class ChatReplyService {
 
     const timeZone = await repository.findTimeZone(tenantId);
     const sentAt = now();
-    const period = periodFor(sentAt, timeZone);
+    const periods = periodsFor(sentAt, timeZone);
     const messages = toThreadMessages(thread);
-    const text = await this.generate(chat, period, { systemPrompt, sentAt, timeZone, messages });
+    const text = await this.generate(chat, periods, { systemPrompt, sentAt, timeZone, messages });
     if (text === undefined) return "no-quota";
 
     const reply: AssistantEntry = {
@@ -102,7 +101,7 @@ export class ChatReplyService {
       delivery: "pending",
     };
     if (!(await this.storeAndSend(chat, reply))) return "in-progress";
-    await compactor.compact(chat, period, thread, current);
+    await compactor.compact(chat, periods, thread, current);
     return "answered";
   }
 
@@ -126,13 +125,13 @@ export class ChatReplyService {
   /** The reply text. Undefined, with no call made, when there is no quota. */
   private async generate(
     chat: ChatRef,
-    period: string,
+    periods: QuotaPeriods,
     request: InferenceRequest,
   ): Promise<string | undefined> {
     const { inference, quota } = this.deps;
     const input = estimateTokens(JSON.stringify(request));
-    const tokens = quotaTokens(input, inference.maxOutputTokens);
-    const result = await quota.run(chat, period, tokens, () => inference.generateReply(request));
+    const most = { replies: 1, tokens: quotaTokens(input, inference.maxOutputTokens) };
+    const result = await quota.run(chat, periods, most, () => inference.generateReply(request));
     // Outside the quota run: the call was billed, so it stays charged (D73).
     if (result?.text === "") {
       throw new Error("inference returned no text");

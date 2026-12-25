@@ -1,6 +1,6 @@
 import type { ChatEntry, HumanEntry } from "./chat-entry.ts";
 import type { ThreadMessage } from "./thread-message.ts";
-import { utf8Length } from "./usage.ts";
+import { utf8Length } from "./text-size.ts";
 
 /**
  * Entries in conversation order: messages sorted by their Lambda timestamp (D31), each reply right

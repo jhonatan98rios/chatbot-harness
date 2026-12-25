@@ -1,12 +1,13 @@
+import type { Usage } from "../../src/domain/quota.ts";
 import type { Tenant } from "../../src/domain/tenant.ts";
 import { createHarness, type Harness } from "../../src/index.ts";
 import { InMemoryChatHistoryRepository } from "../../src/repositories/in-memory-chat-history-repository.ts";
 import type { ReplyFailure } from "../../src/services/due-chat-replier.ts";
 import { FakeInference } from "./fake-inference.ts";
 import { FakeSummarizer } from "./fake-summarizer.ts";
-import { InMemoryChatUsageRepository } from "./in-memory-chat-usage-repository.ts";
 import { InMemoryTenantRepository } from "./in-memory-tenant-repository.ts";
 import { InMemoryUsageRepository } from "./in-memory-usage-repository.ts";
+import { everyWindow } from "./quota-limits.ts";
 import { RecordingReplySender } from "./recording-reply-sender.ts";
 
 export const DEBOUNCE_MS = 10_000;
@@ -30,7 +31,6 @@ export function tenantOf(tenantId: string, overrides: Partial<Tenant> = {}): Ten
 export class HarnessWorld {
   readonly repository = new InMemoryChatHistoryRepository();
   readonly usage = new InMemoryUsageRepository();
-  readonly chatUsage = new InMemoryChatUsageRepository();
   readonly sender = new RecordingReplySender();
   readonly summarizer = new FakeSummarizer();
   readonly failures: ReplyFailure[] = [];
@@ -42,14 +42,13 @@ export class HarnessWorld {
   ) {}
 
   /** A harness over the shared state. Another call is another process, or a restart. */
-  harness(limitTokens = 1_000_000, chatLimitTokens = limitTokens): Harness {
+  harness(limits: Partial<Usage> = {}, chatLimits: Partial<Usage> = {}): Harness {
     return createHarness({
       repository: this.repository,
       schedule: this.repository,
       tenants: new InMemoryTenantRepository(this.tenants),
       usage: this.usage,
-      chatUsage: this.chatUsage,
-      quota: { limitTokens, chatLimitTokens },
+      quota: { limits: everyWindow(limits), chatLimits: everyWindow(chatLimits) },
       summarizer: this.summarizer,
       compactionThresholdBytes: 1_000_000,
       forcedCut: { maxBytes: 2_000_000, onCut: () => undefined },

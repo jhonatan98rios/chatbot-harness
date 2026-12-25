@@ -20,7 +20,8 @@ Receive messages from SQS (one queue per tenant, FIFO group per chat), store eac
 - Do not break tenant isolation. Every read, write, and reference validates `tenantId`.
 - Do not edit a chat in place. The entries of a chat change only by appending one, or by being replaced whole by the compacted version. No partial edits, no partial deletes (D20).
 - Do not replace a chat without keeping the messages that arrived since it was read (D73).
-- Do not call Haiku outside the quota, for a reply or for a summary. Do not return the quota of a call that was billed (D62, D73).
+- Do not call Haiku outside the quota, for a reply or for a summary. Do not return the tokens of a call that was billed (D62, D73).
+- Do not add pages, routes or an API for the admin panel. It is a separate application that only reads the usage data (D74). A change to the format of that data must update `docs/tenants.md`, section 3.
 - Do not write back a reply with a delivery state read before the reply was resumed. It would be sent twice (D46).
 - Do not version chats. There are no snapshots, forks, rewinds, or version numbers (D33).
 - Do not build the thread in read or write order. Sort by the Lambda timestamp (D31), with each reply right after the message it answers (D68).

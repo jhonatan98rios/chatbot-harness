@@ -66,8 +66,7 @@ describe("AnthropicInference", () => {
       messages: THREAD,
     });
 
-    // 10 input tokens, plus 5 output tokens that cost five times as much (D72).
-    expect(reply).toEqual({ text: "Olá!", tokens: 35 });
+    expect(reply).toEqual({ text: "Olá!", inputTokens: 10, outputTokens: 5 });
     expect(inference.maxOutputTokens).toBe(64);
     expect(api.calls).toEqual([EXPECTED_CALL]);
   });
@@ -103,7 +102,7 @@ describe("AnthropicInference", () => {
         timeZone: "America/Sao_Paulo",
         messages: [],
       }),
-    ).toEqual({ text: "", tokens: 35 });
+    ).toEqual({ text: "", inputTokens: 10, outputTokens: 5 });
   });
 });
 
@@ -129,7 +128,8 @@ describe("AnthropicSummarizer", () => {
 
     expect(await summarizer.summarize([{ role: "human", text: "oi" }])).toEqual({
       text: "Resumo.",
-      tokens: 35,
+      inputTokens: 10,
+      outputTokens: 5,
     });
     expect(summarizer.maxSummaryTokens).toBe(256);
     expect(api.calls).toHaveLength(1);
@@ -171,7 +171,8 @@ describe("AnthropicSummarizer", () => {
 
     expect(await summarizer.summarize([{ role: "human", text: "oi" }])).toEqual({
       text: undefined,
-      tokens: 35,
+      inputTokens: 10,
+      outputTokens: 5,
     });
   });
 });

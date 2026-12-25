@@ -32,7 +32,7 @@ One loop per tenant looks for due chats every second. Several processes may do i
 2. Check the tenant again (D58). If it cannot be answered, end the claim: the messages stay stored.
 3. Read the chat. Finish what an earlier attempt left (D46): `pending` is sent with the stored text, without calling Haiku (D45); `sending` becomes `unconfirmed` and is not sent.
 4. Select the pending messages: the human entries since `pendingSince` that no reply lists in `answers`. If there is none, end the claim.
-5. If the prompt is above its cap, drop the oldest messages of the chat (section 8). Reserve quota for the call, for the tenant and for the chat (D72). Without quota, end the claim: the messages stay stored (D60). Build the thread: all entries of the chat in conversation order (D31, D68). Call Haiku (D2). Store the assistant entry with `replyTo` (the last pending message), `answers` (all of them) and `delivery = pending`, as a conditional write. If a stored reply already covers one of them, another worker won: check the chat again later.
+5. If the prompt is above its cap, drop the oldest messages of the chat (section 8). Reserve quota for the call, one reply and its tokens, for the tenant and for the chat (D74). Without quota, end the claim: the messages stay stored (D60). Build the thread: all entries of the chat in conversation order (D31, D68). Call Haiku (D2). Store the assistant entry with `replyTo` (the last pending message), `answers` (all of them) and `delivery = pending`, as a conditional write. If a stored reply already covers one of them, another worker won: check the chat again later.
 6. Set `delivery = sending` (conditional from `pending`). Send through the WhatsApp Cloud API. Map the response (D49):
    - 2xx: set `sent`.
    - 429: set `pending`, attempt again later.
@@ -71,7 +71,7 @@ chats: {
   ],
   replyAt, pendingSince,      // only while a reply is scheduled (D71)
   lockedUntil, attempts,      // only while it is being answered or retried
-  usage: { period, consumed } // quota used by the chat in its latest day (D72)
+  usage                       // what the chat used of its quota (tenants.md §3)
 }
 tenants: { tenantId, businessContext }
 ```
@@ -81,7 +81,7 @@ tenants: { tenantId, businessContext }
 - Reply schedule: set by the human append, claimed and ended by conditional updates. An index on `tenantId` and `replyAt` holds only the scheduled chats.
 - Delivery transitions: conditional updates on one assistant entry, from the expected state (D46).
 - Cut and compaction: replacement of the entries read (section 8), conditional on the last of them being in its place. Entries appended meanwhile are kept. No versions.
-- Chat quota: conditional increment of `usage` (D72).
+- Quota: conditional update of the counters of the chat (`usage`) and of the tenant (`tenant_usage`). A history per chat and day is in `usage_history` (D74).
 - Every query and update includes `tenantId`.
 
 ## 6. Payload
@@ -107,7 +107,7 @@ Rules:
 
 - A separate module (D26). The result replaces the entries that were read (D20, D33). Messages that arrived meanwhile are kept after them.
 - Accepted only if the new thread is strictly smaller by the project's metric.
-- A summary consumes the quota of the tenant and of the chat (D72). Without quota it does not run.
+- A summary consumes the quota of tokens of the tenant and of the chat (D74), but no reply. Without quota it does not run.
 - If the summary fails, the chat is kept, and the next reply tries again (D14). The cut bounds how much it can grow.
 - What is lost: messages cut before they were ever summarized. It takes a chat that grows from the threshold to the cap with no accepted summary, for example in a flood or without quota.
 - Code: `domain/compaction-plan.ts` decides, `services/chat-compactor.ts` runs it, `services/quota-guard.ts` holds the reservation.
@@ -131,7 +131,7 @@ Initial suggestion (to be confirmed):
 | `messages_handled_total`             | counter   | `tenant_id`, `outcome`  |
 | `replies_by_delivery_total`          | counter   | `tenant_id`, `delivery` |
 | `chat_compaction_total`              | counter   | `tenant_id`, `result`   |
-| `tenant_daily_usage`                 | gauge     | `tenant_id` (D72)       |
+| `tenant_daily_usage`                 | gauge     | `tenant_id` (D74)       |
 
 `unconfirmed`, `rejected`, and dead-letter queue depth are alerted. Never use message content as a label.
 
@@ -154,4 +154,4 @@ test/
 
 ## 12. Configuration
 
-See `.env.example`. `MAX_CONCURRENT_INFERENCES=4` is the default. `MONGO_URI` is required (D13). `REPLY_DEBOUNCE_SECONDS=10` is the quiet time (D71). `QUOTA_TOKENS_PER_DAY` and `QUOTA_CHAT_PERCENT` are the quota (D72). `COMPACTION_THRESHOLD_BYTES` must be below `PROMPT_MAX_BYTES`, or the harness does not start (D73). The Anthropic timeout, the claim duration and the retries (D30, D48) are constants in `src/main.ts`.
+See `.env.example`. `MAX_CONCURRENT_INFERENCES=4` is the default. `MONGO_URI` is required (D13). `REPLY_DEBOUNCE_SECONDS=10` is the quiet time (D71). `QUOTA_REPLIES_PER_*`, `QUOTA_TOKENS_PER_*` and `QUOTA_CHAT_PERCENT` are the quota (D74). `COMPACTION_THRESHOLD_BYTES` must be below `PROMPT_MAX_BYTES`, or the harness does not start (D73). The Anthropic timeout, the claim duration and the retries (D30, D48) are constants in `src/main.ts`.

@@ -5,7 +5,7 @@ import type {
 } from "../../src/services/chat-reply-service.ts";
 
 /**
- * Test double of Inference. Records every request and answers with `reply` and `tokens`.
+ * Test double of Inference. Records every request and answers with `reply`, for `tokens` of input.
  * `failures` makes the first calls reject, to simulate Haiku errors.
  */
 export class FakeInference implements Inference {
@@ -27,6 +27,10 @@ export class FakeInference implements Inference {
       this.failuresLeft -= 1;
       return Promise.reject(new Error("inference failed"));
     }
-    return Promise.resolve({ text: this.reply, tokens: this.tokens });
+    return Promise.resolve({
+      text: this.reply,
+      inputTokens: this.tokens,
+      outputTokens: 0,
+    });
   }
 }

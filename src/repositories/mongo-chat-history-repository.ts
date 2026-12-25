@@ -41,7 +41,7 @@ const entriesSchema = z.array(
   ),
 );
 
-/** Shape of the chat document (D33, D71, D72). Validated on read. */
+/** Shape of the chat document (D33, D71, D74). Validated on read. */
 export interface StoredChat {
   readonly tenantId: string;
   readonly chatId: string;
@@ -54,8 +54,8 @@ export interface StoredChat {
   readonly lockedUntil?: number;
   /** Claims since the last finished reply. */
   readonly attempts?: number;
-  /** Quota tokens the chat used in its latest period. Absent until its first reply. */
-  readonly usage?: { readonly period: string; readonly consumed: number };
+  /** What the chat used of its quota. Written by MongoUsageRepository, not read here. */
+  readonly usage?: unknown;
 }
 
 /**
