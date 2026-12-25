@@ -8,10 +8,11 @@ import {
 } from "../../src/repositories/mongo-chat-history-repository.ts";
 import { MongoReplyScheduleRepository } from "../../src/repositories/mongo-reply-schedule-repository.ts";
 import type { ReplyScheduleRepository } from "../../src/repositories/reply-schedule-repository.ts";
+import { dropTestDatabase, testDatabaseName } from "../support/test-database.ts";
 
-// The Mongo half runs only when MONGO_TEST_URI is set (a disposable server, never MONGO_URI).
-const uri = Bun.env.MONGO_TEST_URI;
-const database = `schedule_test_${crypto.randomUUID().replaceAll("-", "")}`;
+// The Mongo half runs only when MONGO_URI is set. Uses its own database, dropped at the end.
+const uri = Bun.env.MONGO_URI;
+const database = testDatabaseName();
 let client: MongoClient | undefined;
 let collection: Collection<StoredChat> | undefined;
 
@@ -24,7 +25,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await client?.db(database).dropDatabase();
+  if (client !== undefined) await dropTestDatabase(client.db(database));
   await client?.close();
 });
 
@@ -39,7 +40,7 @@ function inMemory(): Ports {
 }
 
 function inMongo(): Ports {
-  if (collection === undefined) throw new Error("MONGO_TEST_URI is not set");
+  if (collection === undefined) throw new Error("MONGO_URI is not set");
   return {
     chats: new MongoChatHistoryRepository(collection),
     schedule: new MongoReplyScheduleRepository(collection),

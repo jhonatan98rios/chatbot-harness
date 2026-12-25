@@ -2,9 +2,10 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { type Collection, type Db, MongoClient } from "mongodb";
 import { parseTenant } from "../../src/dtos/tenant.dto.ts";
 import { MongoTenantRepository } from "../../src/repositories/mongo-tenant-repository.ts";
+import { dropTestDatabase, testDatabaseName } from "../support/test-database.ts";
 
-// Runs only when MONGO_TEST_URI is set (a disposable server, never the production MONGO_URI).
-const uri = Bun.env.MONGO_TEST_URI;
+// Runs only when MONGO_URI is set. Uses its own database, dropped at the end.
+const uri = Bun.env.MONGO_URI;
 const describeMongo = describe.skipIf(uri === undefined);
 
 const doc = {
@@ -24,7 +25,7 @@ beforeAll(async () => {
   if (uri === undefined) return;
   client = new MongoClient(uri);
   await client.connect();
-  testDb = client.db(`harness_test_${crypto.randomUUID().replaceAll("-", "")}`);
+  testDb = client.db(testDatabaseName());
   const collection = testDb.collection("tenants");
   tenants = collection;
   await collection.insertMany([
@@ -48,7 +49,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  if (testDb !== undefined) await testDb.dropDatabase();
+  if (testDb !== undefined) await dropTestDatabase(testDb);
   await client?.close();
 });
 

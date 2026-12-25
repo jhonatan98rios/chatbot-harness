@@ -4,9 +4,10 @@ import type { Usage } from "../../src/domain/quota.ts";
 import { MongoUsageRepository } from "../../src/repositories/mongo-usage-repository.ts";
 import type { UsageOwner } from "../../src/repositories/usage-repository.ts";
 import { everyWindow } from "../support/quota-limits.ts";
+import { dropTestDatabase, testDatabaseName } from "../support/test-database.ts";
 
-// Runs only when MONGO_TEST_URI is set (a disposable server, never the production MONGO_URI).
-const uri = Bun.env.MONGO_TEST_URI;
+// Runs only when MONGO_URI is set. Uses its own database, dropped at the end.
+const uri = Bun.env.MONGO_URI;
 const describeMongo = describe.skipIf(uri === undefined);
 
 const THURSDAY = { day: "2026-12-24", week: "2026-12-21", month: "2026-12" };
@@ -22,7 +23,7 @@ beforeAll(async () => {
   if (uri === undefined) return;
   client = new MongoClient(uri);
   await client.connect();
-  db = client.db(`harness_test_${crypto.randomUUID().replaceAll("-", "")}`);
+  db = client.db(testDatabaseName());
   usage = new MongoUsageRepository({
     tenants: db.collection("tenant_usage"),
     chats: db.collection("chats"),
@@ -33,7 +34,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (client === undefined) return;
-  await db.dropDatabase();
+  await dropTestDatabase(db);
   await client.close();
 });
 

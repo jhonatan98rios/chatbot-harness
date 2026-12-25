@@ -19,9 +19,3 @@ services:
       timeout: 3s
       retries: 20
       start_period: 10s
-  mongo:
-    # Disposable server for the MongoDB adapter tests (MONGO_TEST_URI). Never the production MONGO_URI.
-    image: mongo:7
-    container_name: bun-harness-mongo
-    ports:
-      - "127.0.0.1:27017:27017"

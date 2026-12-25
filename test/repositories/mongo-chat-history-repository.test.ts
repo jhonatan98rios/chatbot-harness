@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, expect, it } from "bun:test";
 import { type Db, MongoClient } from "mongodb";
 import { MongoChatHistoryRepository } from "../../src/repositories/mongo-chat-history-repository.ts";
+import { dropTestDatabase, testDatabaseName } from "../support/test-database.ts";
 
-// Runs only when MONGO_TEST_URI is set (a disposable server, never the production MONGO_URI).
+// Runs only when MONGO_URI is set. Uses its own database, dropped at the end.
 // Each run uses its own database, which is dropped at the end.
-const uri = Bun.env.MONGO_TEST_URI;
+const uri = Bun.env.MONGO_URI;
 const describeMongo = it.skipIf(uri === undefined);
 
 const human = { role: "human" as const, messageId: "m1", text: "hi", receivedAt: 1 };
@@ -27,14 +28,14 @@ beforeAll(async () => {
   }
   client = new MongoClient(uri);
   await client.connect();
-  testDb = client.db(`harness_test_${crypto.randomUUID().replaceAll("-", "")}`);
+  testDb = client.db(testDatabaseName());
   repository = new MongoChatHistoryRepository(testDb.collection("chats"));
   await repository.ensureIndexes();
 });
 
 afterAll(async () => {
   if (testDb !== undefined) {
-    await testDb.dropDatabase();
+    await dropTestDatabase(testDb);
   }
   await client?.close();
 });

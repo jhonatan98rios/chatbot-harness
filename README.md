@@ -95,7 +95,7 @@ Items marked **Open** must not be implemented as decided.
 
 ## Local development (LocalStack / SQS FIFO)
 
-1. Copy `.env.example` to `.env` and adjust the variables.
+1. Copy `.env.example` to `.env` and adjust the variables. `MONGO_URI` is a MongoDB Atlas cluster: only SQS runs locally.
 2. Start LocalStack:
 
    ```bash
@@ -139,7 +139,7 @@ Individual scripts: `lint`, `format:check`, `typecheck`, `deps:check`, `dead:che
 ### Done
 
 - Local infrastructure: LocalStack with three SQS FIFO queues (`docker-compose.yml`, `localstack/init`).
-- Quality gate: `bun run check` passes (format, lint, typecheck, layer rules, dead code, duplication, tests with coverage). The MongoDB adapter tests run only with `MONGO_TEST_URI` set to a disposable server; without it they are skipped and the coverage step fails.
+- Quality gate: `bun run check` passes (format, lint, typecheck, layer rules, dead code, duplication, tests with coverage). The MongoDB adapter tests use the MongoDB Atlas cluster of `MONGO_URI`, each file in its own `harness_test_*` database, dropped at the end; without `MONGO_URI` they are skipped and the coverage step fails.
 - Edge validation of inbound messages (`src/dtos/inbound-message.dto.ts`): tenant, chat, message id, timestamp (epoch seconds), text up to 4096 characters, not blank. Invalid input is rejected.
 - Debounce stored in the chat document, with claims and retries (D71, D30), tested against MongoDB.
 - `ChatReplyService` with stored replies and delivery states (D45, D46), tested with fakes.
