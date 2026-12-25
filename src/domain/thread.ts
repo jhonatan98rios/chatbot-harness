@@ -1,5 +1,6 @@
 import type { ChatEntry, HumanEntry } from "./chat-entry.ts";
 import type { ThreadMessage } from "./thread-message.ts";
+import { utf8Length } from "./usage.ts";
 
 /**
  * Entries in conversation order: messages sorted by their Lambda timestamp (D31), each reply right
@@ -47,12 +48,12 @@ export function unanswered(entries: readonly ChatEntry[]): readonly HumanEntry[]
   );
 }
 
-/** Most messages one reply covers. Older ones of a longer burst are treated as backlog (D66, D71). */
+/** Most messages one reply covers. The model reads older ones of a longer burst as context (D71). */
 const MAX_MESSAGES_PER_REPLY = 10;
 
 /**
  * The burst the next reply covers: the newest unanswered messages since `pendingSince` (D71).
- * Older unanswered messages are backlog, for example stored while the tenant had no quota (D60).
+ * Older unanswered messages, for example stored while there was no quota, are context (D60).
  */
 export function messagesToAnswer(
   entries: readonly ChatEntry[],
@@ -63,7 +64,7 @@ export function messagesToAnswer(
     .slice(-MAX_MESSAGES_PER_REPLY);
 }
 
-/** Size of the entries as UTF-8 JSON. The metric of the compaction trigger and check (D14, D35). */
+/** Size of the entries as UTF-8 JSON. The metric of the cut, and of compaction (D14, D35, D73). */
 export function byteSize(entries: readonly ChatEntry[]): number {
-  return new TextEncoder().encode(JSON.stringify(entries)).length;
+  return utf8Length(JSON.stringify(entries));
 }

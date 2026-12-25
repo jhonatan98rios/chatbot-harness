@@ -1,5 +1,6 @@
 import { SqsMessageController } from "./controllers/sqs-message-controller.ts";
 import type { ChatHistoryRepository } from "./repositories/chat-history-repository.ts";
+import type { ChatUsageRepository } from "./repositories/chat-usage-repository.ts";
 import type { ReplyScheduleRepository } from "./repositories/reply-schedule-repository.ts";
 import type { TenantRepository } from "./repositories/tenant-repository.ts";
 import type { UsageRepository } from "./repositories/usage-repository.ts";
@@ -10,6 +11,7 @@ import {
   type ReplyRetryPolicy,
 } from "./services/due-chat-replier.ts";
 import { MessageIntakeService } from "./services/message-intake-service.ts";
+import { QuotaGuard } from "./services/quota-guard.ts";
 import type { ReplySender } from "./services/reply-delivery.ts";
 import { ChatCompactor, type ForcedCut, type Summarizer } from "./services/chat-compactor.ts";
 
@@ -26,14 +28,16 @@ export interface HarnessPorts {
   readonly onReplyFailure: (failure: ReplyFailure) => Promise<void>;
   readonly tenants: TenantRepository;
   readonly usage: UsageRepository;
-  /** Token quota per tenant and period. Values come from configuration (D12). */
-  readonly quota: { readonly limitTokens: number; readonly reserveOutputTokens: number };
-  /** Model used to summarize chats during compaction. Not charged to quota (D63). */
+  /** Quota used by each chat, over the same chats as `repository` (D72). */
+  readonly chatUsage: ChatUsageRepository;
+  /** Daily quota of a tenant, and the most one of its chats can use (D72). */
+  readonly quota: { readonly limitTokens: number; readonly chatLimitTokens: number };
+  /** Model used to summarize chats during compaction. Charged to the quota (D73). */
   readonly summarizer: Summarizer;
-  /** Chat size in bytes above which compaction runs (D35). Configuration; the owner sets it. */
+  /** Size in bytes of a chat's older entries above which they are summarized (D35). */
   readonly compactionThresholdBytes: number;
-  /** Hard cap on backlog entries kept by compaction (D61). Optional. */
-  readonly forcedCut?: ForcedCut;
+  /** Hard limit of a prompt. Must be above `compactionThresholdBytes` (D61, D73). */
+  readonly forcedCut: ForcedCut;
   readonly inference: Inference;
   readonly sender: ReplySender;
   /** Epoch milliseconds. Injected so tests do not depend on the real clock. */
@@ -54,6 +58,11 @@ export interface Harness {
 export function createHarness(ports: HarnessPorts): Harness {
   const { repository, tenants, schedule } = ports;
   const now = ports.now ?? Date.now;
+  const quota = new QuotaGuard({
+    usage: ports.usage,
+    chatUsage: ports.chatUsage,
+    ...ports.quota,
+  });
   const intake = new MessageIntakeService({
     tenants,
     repository,
@@ -65,13 +74,14 @@ export function createHarness(ports: HarnessPorts): Harness {
     inference: ports.inference,
     sender: ports.sender,
     now,
-    quota: { usage: ports.usage, ...ports.quota },
-    compactor: new ChatCompactor(
+    quota,
+    compactor: new ChatCompactor({
       repository,
-      ports.summarizer,
-      ports.compactionThresholdBytes,
-      ports.forcedCut,
-    ),
+      summarizer: ports.summarizer,
+      quota,
+      thresholdBytes: ports.compactionThresholdBytes,
+      forcedCut: ports.forcedCut,
+    }),
   });
   const replier = new DueChatReplier({
     schedule,

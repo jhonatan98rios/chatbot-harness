@@ -10,6 +10,7 @@ import type {
  */
 export class FakeInference implements Inference {
   readonly requests: InferenceRequest[] = [];
+  readonly maxOutputTokens = 10;
   private failuresLeft: number;
 
   constructor(

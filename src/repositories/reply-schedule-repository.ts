@@ -4,7 +4,7 @@ export interface ClaimedChat {
   readonly chatId: string;
   /** Due time that was claimed. A later message changes the stored one. */
   readonly replyAt: number;
-  /** Lambda time of the first message of the burst. Older unanswered messages are backlog. */
+  /** Lambda time of the first message of the burst. Older unanswered messages are context. */
   readonly pendingSince: number;
   /** Times the chat was claimed since its last finished reply, this one included. */
   readonly attempts: number;

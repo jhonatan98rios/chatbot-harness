@@ -1,21 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import type { AssistantEntry, HumanEntry } from "../../src/domain/chat-entry.ts";
-import { InMemoryChatHistoryRepository } from "../../src/repositories/in-memory-chat-history-repository.ts";
-import { ChatReplyService } from "../../src/services/chat-reply-service.ts";
 import { failureOf } from "../support/failure-of.ts";
 import { FakeInference } from "../support/fake-inference.ts";
-import { noCompaction } from "../support/no-compaction.ts";
-import { quotaPolicy } from "../support/quota-policy.ts";
 import { RecordingReplySender } from "../support/recording-reply-sender.ts";
+import { human, ReplyWorld } from "../support/reply-world.ts";
 
 const chat = { tenantId: "tenant-a", chatId: "chat-1", pendingSince: 0 };
-
-const human = (messageId: string, receivedAt: number): HumanEntry => ({
-  role: "human",
-  messageId,
-  text: `text ${messageId}`,
-  receivedAt,
-});
 
 const replyTo = (messageId: string, delivery: AssistantEntry["delivery"]): AssistantEntry => ({
   role: "assistant",
@@ -27,15 +17,9 @@ const replyTo = (messageId: string, delivery: AssistantEntry["delivery"]): Assis
 });
 
 function setup(inference = new FakeInference("answer"), sender = new RecordingReplySender()) {
-  const repository = new InMemoryChatHistoryRepository();
-  const service = new ChatReplyService({
-    repository,
-    inference,
-    sender,
-    now: () => 5_000,
-    quota: quotaPolicy(),
-    compactor: noCompaction,
-  });
+  const world = new ReplyWorld({ inference, sender });
+  world.now = 5_000;
+  const { repository, service } = world;
   const store = async (...entries: HumanEntry[]): Promise<void> => {
     for (const entry of entries) {
       await repository.appendHumanIfAbsent(chat.tenantId, chat.chatId, entry);

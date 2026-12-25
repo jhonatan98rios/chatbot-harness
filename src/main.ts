@@ -10,6 +10,7 @@ import { ReplyLoop } from "./infra/reply-loop.ts";
 import { SqsPoller } from "./infra/sqs-poller.ts";
 import { createHarness } from "./index.ts";
 import { MongoChatHistoryRepository } from "./repositories/mongo-chat-history-repository.ts";
+import { MongoChatUsageRepository } from "./repositories/mongo-chat-usage-repository.ts";
 import { MongoReplyScheduleRepository } from "./repositories/mongo-reply-schedule-repository.ts";
 import { LoggingMessageHandler } from "./infra/logging-message-handler.ts";
 import { TenantBoundHandler } from "./infra/tenant-bound-handler.ts";
@@ -24,19 +25,41 @@ const DEFAULT_DEBOUNCE_SECONDS = 10;
 /** Wait between two looks for due chats. */
 const REPLY_IDLE_MS = 1000;
 /**
- * Limits of each Anthropic call. An attempt makes at most two (summary and reply), so it ends within
+ * Limits of each Anthropic call. An attempt makes at most two (reply and summary), so it ends within
  * about two minutes, plus any wait the API asks for. `lockMs` must stay above that (D48).
  */
 const ANTHROPIC_LIMITS = { timeout: 30_000, maxRetries: 1 };
 const RETRY_POLICY = { lockMs: 300_000, retryMs: 60_000, maxAttempts: 5 };
 
-// Placeholders until the owner sets the real values. Each one has an environment variable.
-/** Token quota per tenant and period (D12). */
-const PLACEHOLDER_QUOTA_TOKENS = 1_000_000;
-/** Chat size above which compaction runs (D35). */
-const PLACEHOLDER_COMPACTION_THRESHOLD_BYTES = 200_000;
-/** Messages kept by the forced cut (D61). */
-const PLACEHOLDER_COMPACTION_MAX_ENTRIES = 500;
+// Set by the owner (D72, D73). Each one has an environment variable.
+/** Daily quota of a tenant, in input tokens of Haiku 5.5: about R$1.67, or R$50 a month. */
+const DEFAULT_QUOTA_TOKENS_PER_DAY = 2_900_000;
+/** Most of the daily quota that one chat can use, in percent. */
+const DEFAULT_QUOTA_CHAT_PERCENT = 20;
+/** Size of a chat's older entries above which they are summarized. */
+const DEFAULT_COMPACTION_THRESHOLD_BYTES = 40_000;
+/**
+ * Most bytes of a prompt. A token has at least about one byte, so this keeps every prompt under the
+ * 100,000 tokens above which Haiku 5.5 costs five times more.
+ */
+const DEFAULT_PROMPT_MAX_BYTES = 90_000;
+
+const limitTokens = positiveIntegerEnv(
+  Bun.env,
+  "QUOTA_TOKENS_PER_DAY",
+  DEFAULT_QUOTA_TOKENS_PER_DAY,
+);
+const chatPercent = positiveIntegerEnv(Bun.env, "QUOTA_CHAT_PERCENT", DEFAULT_QUOTA_CHAT_PERCENT);
+const compactionThresholdBytes = positiveIntegerEnv(
+  Bun.env,
+  "COMPACTION_THRESHOLD_BYTES",
+  DEFAULT_COMPACTION_THRESHOLD_BYTES,
+);
+const promptMaxBytes = positiveIntegerEnv(Bun.env, "PROMPT_MAX_BYTES", DEFAULT_PROMPT_MAX_BYTES);
+if (compactionThresholdBytes >= promptMaxBytes) {
+  // Chats would be cut before they are ever summarized, and lose their oldest messages.
+  throw new Error("COMPACTION_THRESHOLD_BYTES must be below PROMPT_MAX_BYTES");
+}
 
 const log = createFileLogSink(Bun.env.WHATSAPP_LOG_FILE ?? "logs/whatsapp-outbox.log");
 
@@ -71,25 +94,15 @@ const harness = createHarness({
     log.write({ event: "reply-failed", ...failure, message: messageOf(error) }),
   tenants: tenantRepository,
   usage,
-  quota: {
-    limitTokens: positiveIntegerEnv(Bun.env, "QUOTA_TOKENS_PER_PERIOD", PLACEHOLDER_QUOTA_TOKENS),
-    reserveOutputTokens: MAX_OUTPUT_TOKENS,
-  },
+  chatUsage: new MongoChatUsageRepository(mongo.db().collection("chats")),
+  quota: { limitTokens, chatLimitTokens: Math.floor((limitTokens * chatPercent) / 100) },
   inference: new AnthropicInference(anthropic.messages, { model, maxTokens: MAX_OUTPUT_TOKENS }),
   sender: new FakeWhatsappSender(log),
   summarizer: new AnthropicSummarizer(anthropic.messages, { model, maxTokens: SUMMARY_MAX_TOKENS }),
-  compactionThresholdBytes: positiveIntegerEnv(
-    Bun.env,
-    "COMPACTION_THRESHOLD_BYTES",
-    PLACEHOLDER_COMPACTION_THRESHOLD_BYTES,
-  ),
+  compactionThresholdBytes,
   forcedCut: {
-    maxEntries: positiveIntegerEnv(
-      Bun.env,
-      "COMPACTION_MAX_ENTRIES",
-      PLACEHOLDER_COMPACTION_MAX_ENTRIES,
-    ),
-    onCut: (tenantId, chatId, dropped) => {
+    maxBytes: promptMaxBytes,
+    onCut: ({ tenantId, chatId }, dropped) => {
       void log.write({ event: "forced-cut", tenantId, chatId, dropped });
     },
   },

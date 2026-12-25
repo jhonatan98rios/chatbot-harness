@@ -3,10 +3,14 @@ import type { AssistantEntry, ChatEntry, Delivery, HumanEntry } from "../domain/
 /** Result of an append that must not store the same entry twice. */
 export type AppendOutcome = "appended" | "exists";
 
-/** Identifies one reply: its chat and its key, the last inbound `messageId` it answers. */
-export interface ReplyRef {
+/** Identifies one chat. */
+export interface ChatRef {
   readonly tenantId: string;
   readonly chatId: string;
+}
+
+/** Identifies one reply: its chat and its key, the last inbound `messageId` it answers. */
+export interface ReplyRef extends ChatRef {
   readonly replyTo: string;
 }
 
@@ -18,7 +22,7 @@ export interface ReplyRef {
  * conditional update: it writes only when the entry is in state `from`.
  */
 export interface ChatHistoryRepository {
-  /** All stored entries of one chat, in any order. Empty when the chat has none. */
+  /** All stored entries of one chat, in stored order. Empty when the chat has none. */
   findChat(tenantId: string, chatId: string): Promise<readonly ChatEntry[]>;
   /**
    * Appends the human entry unless one with the same `messageId` is already stored. With `replyAt`
@@ -37,13 +41,13 @@ export interface ChatHistoryRepository {
     entry: AssistantEntry,
   ): Promise<AppendOutcome>;
   /**
-   * Replaces the whole chat with `entries` (compaction, D20, D33), only if it still holds
-   * `expectedCount` entries. False, with nothing written, when a message arrived meanwhile (D71).
+   * Replaces `read`, the whole chat as `findChat` returned it, with `entries` (D20, D33, D73). What
+   * was appended since then is kept after them, in the same atomic write. False, with nothing
+   * written, when the chat no longer starts with `read`: another worker replaced it.
    */
-  replaceChat(
-    tenantId: string,
-    chatId: string,
-    expectedCount: number,
+  replaceHead(
+    chat: ChatRef,
+    read: readonly ChatEntry[],
     entries: readonly ChatEntry[],
   ): Promise<boolean>;
   /** Sets the delivery state of the reply to `replyTo`, only if it is currently `from`. */

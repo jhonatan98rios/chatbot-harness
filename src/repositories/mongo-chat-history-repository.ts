@@ -1,7 +1,12 @@
 import { type Collection, type Filter, MongoServerError, type UpdateFilter } from "mongodb";
 import { z } from "zod";
 import type { AssistantEntry, ChatEntry, Delivery, HumanEntry } from "../domain/chat-entry.ts";
-import type { AppendOutcome, ChatHistoryRepository, ReplyRef } from "./chat-history-repository.ts";
+import type {
+  AppendOutcome,
+  ChatHistoryRepository,
+  ChatRef,
+  ReplyRef,
+} from "./chat-history-repository.ts";
 import { MOCK_SYSTEM_PROMPT, MOCK_TIME_ZONE } from "./in-memory-chat-history-repository.ts";
 
 const DUPLICATE_KEY_ERROR = 11000;
@@ -36,7 +41,7 @@ const entriesSchema = z.array(
   ),
 );
 
-/** Shape of the chat document (D33, D71). Validated on read. */
+/** Shape of the chat document (D33, D71, D72). Validated on read. */
 export interface StoredChat {
   readonly tenantId: string;
   readonly chatId: string;
@@ -49,6 +54,8 @@ export interface StoredChat {
   readonly lockedUntil?: number;
   /** Claims since the last finished reply. */
   readonly attempts?: number;
+  /** Quota tokens the chat used in its latest period. Absent until its first reply. */
+  readonly usage?: { readonly period: string; readonly consumed: number };
 }
 
 /**
@@ -76,15 +83,27 @@ export class MongoChatHistoryRepository implements ChatHistoryRepository {
     return doc === null ? [] : entriesSchema.parse(doc.entries);
   }
 
-  async replaceChat(
-    tenantId: string,
-    chatId: string,
-    expectedCount: number,
+  async replaceHead(
+    { tenantId, chatId }: ChatRef,
+    read: readonly ChatEntry[],
     entries: readonly ChatEntry[],
   ): Promise<boolean> {
+    const last = read.at(-1);
+    if (last === undefined) return false;
+    // Entries are only appended at the end, so if the last one read is still in its place, so are
+    // the ones before it. After a replacement by another worker, it is not.
+    const place = `entries.${String(read.length - 1)}`;
+    const appended = { $slice: ["$entries", read.length, { $size: "$entries" }] };
     const result = await this.chats.updateOne(
-      { tenantId, chatId, entries: { $size: expectedCount } },
-      { $set: { entries: [...entries] } },
+      {
+        tenantId,
+        chatId,
+        [`${place}.role`]: last.role,
+        [`${place}.receivedAt`]: last.receivedAt,
+        [`${place}.text`]: last.text,
+      },
+      // `$literal`: a message can start with "$", which would be read as a field path.
+      [{ $set: { entries: { $concatArrays: [{ $literal: entries }, appended] } } }],
     );
     return result.matchedCount === 1;
   }

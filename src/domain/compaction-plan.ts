@@ -1,58 +1,44 @@
 import type { ChatEntry, HumanEntry } from "./chat-entry.ts";
-import { byteSize, inConversationOrder, unanswered } from "./thread.ts";
+import { byteSize, inConversationOrder } from "./thread.ts";
 
-export interface CompactionLimits {
-  /** Chat size in bytes above which compaction runs even without a backlog (D35, D66). */
-  readonly thresholdBytes: number;
-  /** Most messages and replies kept. Older ones are dropped, oldest first (D61). */
-  readonly maxEntries: number;
-}
-
-/** What compaction will do with a chat: summarize `older`, drop `dropped` entries, keep `current`. */
-export interface CompactionPlan {
-  readonly older: readonly ChatEntry[];
-  readonly dropped: number;
-  /** The messages being answered. Kept as they are, so their reply keeps its key (D46, D71). */
-  readonly current: readonly HumanEntry[];
+/**
+ * The chat without its oldest messages, so that it fits in `maxBytes` (D61, D73). `entries` itself
+ * when it already fits. Pure: the caller stores the result.
+ *
+ * - An earlier summary is kept. It is the oldest entry, so cutting it would drop the memory of the
+ *   whole chat first.
+ * - The newest message is kept even when it does not fit: there is always something to answer.
+ * - A reply is cut with its message: alone, it has no question to give it meaning.
+ */
+export function cutOldest(entries: readonly ChatEntry[], maxBytes: number): readonly ChatEntry[] {
+  if (byteSize(entries) <= maxBytes) return entries;
+  const summaries = entries.filter((entry) => entry.role === "summary");
+  // Ordered before the cut: stored order can differ from message time (D31).
+  const messages = inConversationOrder(entries.filter((entry) => entry.role !== "summary"));
+  let room = maxBytes - byteSize(summaries);
+  const lastCut = messages.findLastIndex((entry) => {
+    room -= byteSize([entry]);
+    return room < 0;
+  });
+  const newest = messages.slice(Math.min(lastCut + 1, messages.length - 1));
+  return [...summaries, ...(newest[0]?.role === "assistant" ? newest.slice(1) : newest)];
 }
 
 /**
- * Decides whether a chat is compacted before the reply to `current`, and how (D66).
- * `current` itself is never a reason to compact: a burst is not a backlog (D71).
- * Undefined when there is nothing to compact. Pure: it is known before any quota is reserved.
+ * The entries to summarize once `answered` got its reply: everything before it, in conversation
+ * order (D73). Undefined when they are not above `thresholdBytes` (D35).
+ *
+ * The messages just answered do not count and are kept as they are, so the model still reads the
+ * last exchange word by word. They are summarized when they are no longer the last ones.
  */
 export function planCompaction(
-  entries: readonly ChatEntry[],
-  current: readonly HumanEntry[],
-  limits: CompactionLimits,
-): CompactionPlan | undefined {
-  const currentIds = new Set(current.map((entry) => entry.messageId));
-  const rest = entries.filter(
-    (entry) => entry.role !== "human" || !currentIds.has(entry.messageId),
+  thread: readonly ChatEntry[],
+  answered: readonly HumanEntry[],
+  thresholdBytes: number,
+): readonly ChatEntry[] | undefined {
+  const answeredIds = new Set(answered.map((entry) => entry.messageId));
+  const older = thread.filter(
+    (entry) => entry.role !== "human" || !answeredIds.has(entry.messageId),
   );
-  const needed =
-    rest.length > 0 && (unanswered(rest).length > 0 || byteSize(entries) > limits.thresholdBytes);
-  return needed ? buildPlan(rest, current, limits.maxEntries) : undefined;
-}
-
-function buildPlan(
-  rest: readonly ChatEntry[],
-  current: readonly HumanEntry[],
-  maxEntries: number,
-): CompactionPlan {
-  // An earlier summary is not a message waiting for compaction. It is the oldest entry, so counting
-  // it would drop the memory of the whole chat first.
-  const summaries = rest.filter((entry) => entry.role === "summary");
-  const messages = inConversationOrder(rest.filter((entry) => entry.role !== "summary"));
-  // Ordered before the cut: stored order can differ from message time (D31), and the cut must
-  // drop the oldest messages, not the first stored ones.
-  const newest = messages.slice(-maxEntries);
-  // A reply is dropped with its message: alone, it has no question to give it meaning.
-  const cutsPair = newest.length < messages.length && newest[0]?.role === "assistant";
-  const kept = cutsPair ? newest.slice(1) : newest;
-  return {
-    older: inConversationOrder([...summaries, ...kept]),
-    dropped: messages.length - kept.length,
-    current,
-  };
+  return byteSize(older) > thresholdBytes ? inConversationOrder(older) : undefined;
 }

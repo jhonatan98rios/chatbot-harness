@@ -49,3 +49,17 @@ it("keeps tenants and chats apart, and returns the system prompt for any tenant"
   expect(await repository.findSystemPrompt()).toBe(MOCK_SYSTEM_PROMPT);
   expect(await repository.findTimeZone()).toBe("America/Sao_Paulo");
 });
+
+it("replaces the entries read and keeps the ones that arrived later (D73)", async () => {
+  const repository = new InMemoryChatHistoryRepository();
+  const chat = { tenantId: "t", chatId: "c" };
+  const summary = { role: "summary" as const, text: "resumo", receivedAt: 1 };
+  const late = { ...human, messageId: "m2", receivedAt: 3 };
+  await repository.appendHumanIfAbsent("t", "c", human);
+  await repository.appendHumanIfAbsent("t", "c", late);
+
+  expect(await repository.replaceHead(chat, [human], [summary])).toBe(true);
+  expect(await repository.findChat("t", "c")).toEqual([summary, late]);
+  expect(await repository.replaceHead(chat, [human], [])).toBe(false);
+  expect(await repository.replaceHead(chat, [], [summary])).toBe(false);
+});

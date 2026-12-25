@@ -1,115 +1,121 @@
 import type { ChatEntry, HumanEntry } from "../domain/chat-entry.ts";
-import { type CompactionPlan, planCompaction } from "../domain/compaction-plan.ts";
+import { cutOldest, planCompaction } from "../domain/compaction-plan.ts";
 import type { ThreadMessage } from "../domain/thread-message.ts";
 import { byteSize, toThreadMessages } from "../domain/thread.ts";
-import type { ChatHistoryRepository } from "../repositories/chat-history-repository.ts";
+import { estimateTokens, quotaTokens, utf8Length } from "../domain/usage.ts";
+import type { ChatHistoryRepository, ChatRef } from "../repositories/chat-history-repository.ts";
+import type { QuotaGuard } from "./quota-guard.ts";
 
-/** Port for the compaction model call. Not charged to the tenant's quota (D63). */
+/** A summary and the quota tokens its call consumed. */
+export interface SummaryResult {
+  /** Undefined when the call was billed but gave no complete summary. */
+  readonly text: string | undefined;
+  readonly tokens: number;
+}
+
+/** Port for the compaction model call. Rejects when the call failed and reported no usage. */
 export interface Summarizer {
-  /** Most tokens a summary can have. Used to reserve quota before the summary exists. */
+  /** Most output tokens of a summary. Used to reserve quota before the call. */
   readonly maxSummaryTokens: number;
-  summarize(messages: readonly ThreadMessage[]): Promise<string>;
+  summarize(messages: readonly ThreadMessage[]): Promise<SummaryResult>;
 }
 
-/** The chat to answer from after compaction ran. */
-export interface CompactionResult {
-  readonly entries: readonly ChatEntry[];
-  /** False when no summary was stored: the chat was kept whole (D14, D71) or only cut (D61). */
-  readonly summarized: boolean;
-}
-
-/**
- * Compacts a chat before it is answered. Planning is separate from running, because the quota
- * reservation depends on the plan and compaction must not run without quota (D60).
- */
-export interface Compactor {
-  readonly maxSummaryTokens: number;
-  /** Undefined when the chat does not need compaction. */
-  plan(entries: readonly ChatEntry[], current: readonly HumanEntry[]): CompactionPlan | undefined;
-  /** Runs the plan and stores the result, unless the chat changed meanwhile (D71). */
-  compact(
-    tenantId: string,
-    chatId: string,
-    entries: readonly ChatEntry[],
-    plan: CompactionPlan,
-  ): Promise<CompactionResult>;
-}
-
-/** Defense for extreme backlogs (D61). Older entries beyond `maxEntries` are dropped, oldest first. */
+/** Hard limit of a prompt (D61, D73). The oldest messages above it are dropped. */
 export interface ForcedCut {
-  maxEntries: number;
-  onCut(tenantId: string, chatId: string, dropped: number): void;
+  /** Most bytes of the system prompt and the chat together. */
+  readonly maxBytes: number;
+  onCut(chat: ChatRef, dropped: number): void;
+}
+
+/** Keeps chats small, so that each call stays cheap (architecture §8, D73). */
+export interface Compactor {
+  /**
+   * Before a reply: drops the oldest messages of a chat too large to send, with no model call.
+   * Resolves with the chat as it is now stored, or undefined when another worker changed it.
+   */
+  cut(
+    chat: ChatRef,
+    thread: readonly ChatEntry[],
+    systemPrompt: string,
+  ): Promise<readonly ChatEntry[] | undefined>;
+  /** After the reply to `answered`: summarizes what came before it, if large and if quota allows. */
+  compact(
+    chat: ChatRef,
+    period: string,
+    thread: readonly ChatEntry[],
+    answered: readonly HumanEntry[],
+  ): Promise<void>;
+}
+
+export interface ChatCompactorDeps {
+  readonly repository: Pick<ChatHistoryRepository, "replaceHead">;
+  readonly summarizer: Summarizer;
+  readonly quota: QuotaGuard;
+  /** Size of the older entries above which they are summarized (D35). */
+  readonly thresholdBytes: number;
+  readonly forcedCut: ForcedCut;
 }
 
 /**
- * Compaction (architecture §8, D14, D26, D35, D60).
+ * Compaction (architecture §8, D14, D26, D73). The entries read are replaced by
+ * `[summary, ...answered]`; the reply and the messages that arrived meanwhile stay after them.
  *
- * `planCompaction` decides when and what. This class runs the plan: the older entries are
- * summarized by the model and the chat is replaced by `[summary, ...messages being answered]`.
- *
- * The summary is accepted only if it is strictly smaller than the chat (D14). If the model call
- * fails, or the result is not smaller, the chat is kept as it is, unless it is above the forced cut:
- * then the oldest messages are dropped anyway (D61, D69).
- *
- * Messages keep arriving while the model runs. The replacement is stored only if the chat has not
- * grown; otherwise it would erase them. The chat is then kept, and a later reply compacts it (D71).
+ * The summary is accepted only if it makes the chat strictly smaller. Without an accepted summary
+ * the chat is kept, and the next reply tries again. It cannot grow past the forced cut.
  */
 export class ChatCompactor implements Compactor {
-  constructor(
-    private readonly repository: Pick<ChatHistoryRepository, "replaceChat">,
-    private readonly summarizer: Summarizer,
-    private readonly thresholdBytes: number,
-    private readonly forcedCut?: ForcedCut,
-  ) {}
+  constructor(private readonly deps: ChatCompactorDeps) {}
 
-  get maxSummaryTokens(): number {
-    return this.summarizer.maxSummaryTokens;
-  }
-
-  plan(entries: readonly ChatEntry[], current: readonly HumanEntry[]): CompactionPlan | undefined {
-    return planCompaction(entries, current, {
-      thresholdBytes: this.thresholdBytes,
-      maxEntries: this.forcedCut?.maxEntries ?? Number.POSITIVE_INFINITY,
-    });
+  async cut(
+    chat: ChatRef,
+    thread: readonly ChatEntry[],
+    systemPrompt: string,
+  ): Promise<readonly ChatEntry[] | undefined> {
+    const { repository, forcedCut } = this.deps;
+    const kept = cutOldest(thread, forcedCut.maxBytes - utf8Length(systemPrompt));
+    if (kept.length === thread.length) return thread;
+    if (!(await repository.replaceHead(chat, thread, kept))) return undefined;
+    forcedCut.onCut(chat, thread.length - kept.length);
+    return kept;
   }
 
   async compact(
-    tenantId: string,
-    chatId: string,
-    entries: readonly ChatEntry[],
-    plan: CompactionPlan,
-  ): Promise<CompactionResult> {
-    const summary = await this.summarize(plan);
-    const summarized = summary !== undefined && byteSize(summary) < byteSize(entries);
-    if (!summarized && plan.dropped === 0) {
-      return { entries, summarized };
+    chat: ChatRef,
+    period: string,
+    thread: readonly ChatEntry[],
+    answered: readonly HumanEntry[],
+  ): Promise<void> {
+    const older = planCompaction(thread, answered, this.deps.thresholdBytes);
+    if (older === undefined) return;
+    const text = await this.summarize(chat, period, older);
+    if (text === undefined) return;
+    // A reply can be newer than the messages answered after it. The summary must still sort before
+    // them, so its time never passes the first one.
+    const times = [older.at(-1), answered[0]].flatMap((entry) => entry?.receivedAt ?? []);
+    const compacted = [
+      { role: "summary" as const, text, receivedAt: Math.min(...times) },
+      ...answered,
+    ];
+    if (byteSize(compacted) < byteSize(thread)) {
+      await this.deps.repository.replaceHead(chat, thread, compacted);
     }
-    // The cut protects the chat document and the model context, so it cannot depend on a model
-    // call that is most likely to fail exactly when the chat is too large.
-    const compacted = summarized ? summary : [...plan.older, ...plan.current];
-    if (!(await this.repository.replaceChat(tenantId, chatId, entries.length, compacted))) {
-      return { entries, summarized: false };
-    }
-    if (plan.dropped > 0) {
-      this.forcedCut?.onCut(tenantId, chatId, plan.dropped);
-    }
-    return { entries: compacted, summarized };
   }
 
-  /** Model summary of the older entries plus the current messages. Undefined when the call fails. */
-  private async summarize({
-    older,
-    current,
-  }: CompactionPlan): Promise<readonly ChatEntry[] | undefined> {
-    let text: string;
+  /** Undefined without quota, or when the call gave no summary. */
+  private async summarize(
+    chat: ChatRef,
+    period: string,
+    older: readonly ChatEntry[],
+  ): Promise<string | undefined> {
+    const { summarizer, quota } = this.deps;
+    const messages = toThreadMessages(older);
+    const input = estimateTokens(JSON.stringify(messages));
+    const tokens = quotaTokens(input, summarizer.maxSummaryTokens);
     try {
-      text = await this.summarizer.summarize(toThreadMessages(older));
+      return (await quota.run(chat, period, tokens, () => summarizer.summarize(messages)))?.text;
     } catch {
+      // The reply was already sent. The chat is kept as it is (D14).
       return undefined;
     }
-    // The reply to an earlier message can be newer than the current messages. The summary must still
-    // sort before them, so its time never passes the first one.
-    const times = [older.at(-1), current[0]].flatMap((entry) => entry?.receivedAt ?? []);
-    return [{ role: "summary", text, receivedAt: Math.min(...times) }, ...current];
   }
 }

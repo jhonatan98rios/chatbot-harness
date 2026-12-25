@@ -1,5 +1,10 @@
 import type { AssistantEntry, ChatEntry, Delivery, HumanEntry } from "../domain/chat-entry.ts";
-import type { AppendOutcome, ChatHistoryRepository, ReplyRef } from "./chat-history-repository.ts";
+import type {
+  AppendOutcome,
+  ChatHistoryRepository,
+  ChatRef,
+  ReplyRef,
+} from "./chat-history-repository.ts";
 import type { ClaimedChat, ReplyScheduleRepository } from "./reply-schedule-repository.ts";
 
 /**
@@ -95,15 +100,20 @@ export class InMemoryChatHistoryRepository
     return Promise.resolve(this.chatOf(tenantId, chatId).entries.slice());
   }
 
-  replaceChat(
-    tenantId: string,
-    chatId: string,
-    expectedCount: number,
+  replaceHead(
+    { tenantId, chatId }: ChatRef,
+    read: readonly ChatEntry[],
     entries: readonly ChatEntry[],
   ): Promise<boolean> {
     const current = this.chatOf(tenantId, chatId).entries;
-    if (current.length !== expectedCount) return Promise.resolve(false);
-    current.splice(0, current.length, ...entries);
+    const [last, stored] = [read.at(-1), current[read.length - 1]];
+    const same =
+      last !== undefined &&
+      last.role === stored?.role &&
+      last.receivedAt === stored.receivedAt &&
+      last.text === stored.text;
+    if (!same) return Promise.resolve(false);
+    current.splice(0, read.length, ...entries);
     return Promise.resolve(true);
   }
 

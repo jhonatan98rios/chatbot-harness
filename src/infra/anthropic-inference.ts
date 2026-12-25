@@ -5,7 +5,8 @@ import type {
   InferenceResult,
 } from "../services/chat-reply-service.ts";
 import type { ThreadMessage } from "../domain/thread-message.ts";
-import type { Summarizer } from "../services/chat-compactor.ts";
+import type { Summarizer, SummaryResult } from "../services/chat-compactor.ts";
+import { quotaTokens } from "../domain/usage.ts";
 
 /** The part of a Messages API response this adapter reads. */
 interface MessageResponse {
@@ -39,6 +40,11 @@ function textOf(response: MessageResponse): string {
     .trim();
 }
 
+/** What the call cost, in quota tokens. */
+function tokensOf({ usage }: MessageResponse): number {
+  return quotaTokens(usage.input_tokens, usage.output_tokens);
+}
+
 /** Current date, weekday and time in the given time zone, e.g. "Saturday, 2026-12-19 14:32 (America/Sao_Paulo)". */
 function describeMoment(sentAt: number, timeZone: string): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -66,6 +72,10 @@ export class AnthropicInference implements Inference {
     private readonly options: AnthropicInferenceOptions,
   ) {}
 
+  get maxOutputTokens(): number {
+    return this.options.maxTokens;
+  }
+
   async generateReply(request: InferenceRequest): Promise<InferenceResult> {
     const response = await this.api.create({
       model: this.options.model,
@@ -74,14 +84,7 @@ export class AnthropicInference implements Inference {
       system: `${request.systemPrompt}\nCurrent date and time: ${describeMoment(request.sentAt, request.timeZone)}.`,
       messages: toTurns(request.messages),
     });
-    const text = textOf(response);
-    if (text === "") {
-      throw new Error("Anthropic returned no text content");
-    }
-    return {
-      text,
-      tokens: response.usage.input_tokens + response.usage.output_tokens,
-    };
+    return { text: textOf(response), tokens: tokensOf(response) };
   }
 }
 
@@ -122,7 +125,7 @@ export interface AnthropicSummarizerOptions {
 }
 
 /**
- * Compaction through the Messages API (architecture §8, D14). Not charged to the tenant's quota (D63).
+ * Compaction through the Messages API (architecture §8, D14). Charged to the quota (D73).
  */
 export class AnthropicSummarizer implements Summarizer {
   constructor(
@@ -134,7 +137,7 @@ export class AnthropicSummarizer implements Summarizer {
     return this.options.maxTokens;
   }
 
-  async summarize(messages: readonly ThreadMessage[]): Promise<string> {
+  async summarize(messages: readonly ThreadMessage[]): Promise<SummaryResult> {
     const response = await this.api.create({
       model: this.options.model,
       max_tokens: this.options.maxTokens,
@@ -143,14 +146,8 @@ export class AnthropicSummarizer implements Summarizer {
       messages: [{ role: "user", content: toTranscript(messages) }],
     });
     // The summary replaces the chat for good. One cut at `max_tokens`, or a refusal, would lose
-    // history, so it counts as a failed call and the chat is kept (D14).
-    if (response.stop_reason !== "end_turn") {
-      throw new Error(`Anthropic stopped the summary early: ${String(response.stop_reason)}`);
-    }
-    const text = textOf(response);
-    if (text === "") {
-      throw new Error("Anthropic returned no summary text");
-    }
-    return text;
+    // history, so it is not returned and the chat is kept (D14). The call was billed all the same.
+    const text = response.stop_reason === "end_turn" ? textOf(response) : "";
+    return { text: text === "" ? undefined : text, tokens: tokensOf(response) };
   }
 }

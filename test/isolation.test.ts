@@ -17,6 +17,29 @@ describe("tenant isolation", () => {
     expect(await world.repository.findChat("tenant-b", C)).toEqual([]);
     expect(world.sender.sent.map((reply) => reply.tenantId)).toEqual([A]);
   });
+
+  it("stops a chat at its share of the quota, and still answers the others (D72)", async () => {
+    const world = new HarnessWorld([tenantOf(A)]);
+    // One reply is about 1,800 tokens reserved and 100 used, so a chat gets a few replies.
+    const harness = world.harness(1_000_000, 2_200);
+    const answeredChats = async (chatId: string, ids: string[]) => {
+      for (const id of ids) {
+        await world.receive(harness, A, chatId, `${chatId}-${id}`);
+        world.now += DEBOUNCE_MS;
+        await harness.replier.replyNext(A);
+      }
+      return world.sender.sent.filter((reply) => reply.chatId === chatId).length;
+    };
+    const flood = Array.from({ length: 20 }, (_, index) => `m${String(index)}`);
+
+    const sent = await answeredChats("flood", flood);
+
+    expect(sent).toBeGreaterThan(0);
+    expect(sent).toBeLessThan(flood.length);
+    expect(await answeredChats("normal", ["m1"])).toBe(1);
+    world.now += 24 * 3_600_000;
+    expect(await answeredChats("flood", ["next-day"])).toBe(sent + 1);
+  });
 });
 
 describe("gateway end-to-end", () => {
@@ -54,7 +77,7 @@ describe("gateway end-to-end", () => {
     expect(await world.repository.findChat(A, C)).toHaveLength(1);
   });
 
-  it("answers the whole backlog once quota returns (D60)", async () => {
+  it("answers with the whole backlog once quota returns (D60)", async () => {
     const world = new HarnessWorld([tenantOf(A)]);
     const blocked = world.harness(0);
     for (const id of ["m1", "m2"]) {
@@ -71,7 +94,8 @@ describe("gateway end-to-end", () => {
     await harness.replier.replyNext(A);
 
     expect(world.inference.requests[0]?.messages.map((message) => message.text)).toEqual([
-      "Summary of the earlier conversation:\nsummary",
+      "hi m1",
+      "hi m2",
       "hi m3",
     ]);
     expect(world.sender.sent.map((reply) => reply.replyTo)).toEqual(["m3"]);

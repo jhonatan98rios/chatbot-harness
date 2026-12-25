@@ -1,72 +1,72 @@
-import { expect, it } from "bun:test";
-import { periodFor } from "../../src/domain/usage.ts";
-import type { HumanEntry } from "../../src/domain/chat-entry.ts";
-import { InMemoryChatHistoryRepository } from "../../src/repositories/in-memory-chat-history-repository.ts";
-import { ChatReplyService } from "../../src/services/chat-reply-service.ts";
+import { describe, expect, it } from "bun:test";
 import { failureOf } from "../support/failure-of.ts";
 import { FakeInference } from "../support/fake-inference.ts";
-import { InMemoryUsageRepository } from "../support/in-memory-usage-repository.ts";
-import { RecordingReplySender } from "../support/recording-reply-sender.ts";
-import { noCompaction } from "../support/no-compaction.ts";
+import { CHAT, human, NOW, ReplyWorld, TODAY } from "../support/reply-world.ts";
 
-const NOW = 1_700_000_005_000;
-const PERIOD = periodFor(NOW);
+const message = human("m1", 1);
 
-const chat = { tenantId: "tenant-a", chatId: "chat-1", pendingSince: 0 };
-const message: HumanEntry = {
-  role: "human",
-  messageId: "msg-1",
-  receivedAt: 1_700_000_000_000,
-  text: "hello",
-};
+describe("quota of a reply (D58, D72)", () => {
+  it.each([
+    ["the tenant", { limitTokens: 0, chatLimitTokens: 1_000_000 }],
+    ["the chat", { limitTokens: 1_000_000, chatLimitTokens: 0 }],
+  ])("keeps the message and calls nothing when %s has no quota", async (_who, limits) => {
+    const world = new ReplyWorld(limits);
 
-async function service(
-  limitTokens: number,
-  inference: FakeInference,
-  usage: InMemoryUsageRepository,
-) {
-  const repository = new InMemoryChatHistoryRepository();
-  await repository.appendHumanIfAbsent(chat.tenantId, chat.chatId, message);
-  const sender = new RecordingReplySender();
-  const quota = { usage, limitTokens, reserveOutputTokens: 1024 };
-  return {
-    repository,
-    sender,
-    service: new ChatReplyService({
-      repository,
-      inference,
-      sender,
-      now: () => NOW,
-      quota,
-      compactor: noCompaction,
-    }),
-  };
-}
+    expect(await world.replyTo([message], 1)).toBe("no-quota");
 
-it("without quota: keeps the message, and does not call inference or send", async () => {
-  const usage = new InMemoryUsageRepository();
-  const inference = new FakeInference("answer");
-  const { repository, sender, service: svc } = await service(0, inference, usage);
+    expect(world.inference.requests).toHaveLength(0);
+    expect(world.sender.sent).toHaveLength(0);
+    expect(await world.stored()).toEqual([message]);
+  });
 
-  expect(await svc.reply(chat)).toBe("no-quota");
-  expect(inference.requests).toHaveLength(0);
-  expect(sender.sent).toHaveLength(0);
-  expect(await repository.findChat("tenant-a", "chat-1")).toHaveLength(1);
+  it("records the actual tokens, for the tenant and the chat, on the tenant's day", async () => {
+    const world = new ReplyWorld({ inference: new FakeInference("answer", 0, 40) });
+
+    expect(await world.replyTo([message], 1)).toBe("answered");
+
+    expect(await world.usage.consumed("t", TODAY)).toBe(40);
+    expect(world.chatUsage.consumed(CHAT, TODAY)).toBe(40);
+  });
+
+  it("answers again the next day, with everything stored meanwhile (D60)", async () => {
+    const world = new ReplyWorld({
+      inference: new FakeInference("answer", 0, 5_000),
+      limitTokens: 6_000,
+    });
+    await world.replyTo([message], 1);
+    await world.repository.appendHumanIfAbsent("t", "c", human("m2", 2));
+    expect(await world.service.reply({ ...CHAT, pendingSince: 2 })).toBe("no-quota");
+
+    world.now = NOW + 24 * 3_600_000;
+    await world.repository.appendHumanIfAbsent("t", "c", human("m3", 3));
+
+    expect(await world.service.reply({ ...CHAT, pendingSince: 3 })).toBe("answered");
+    expect(world.inference.requests.at(-1)?.messages.map((entry) => entry.text)).toEqual([
+      "text m1",
+      "answer",
+      "text m2",
+      "text m3",
+    ]);
+  });
 });
 
-it("records the actual tokens of a successful reply in the period's counter", async () => {
-  const usage = new InMemoryUsageRepository();
-  const { service: svc } = await service(1_000_000, new FakeInference("answer", 0, 40), usage);
+describe("quota of a failed reply", () => {
+  it("returns the reservation when the call fails (D62)", async () => {
+    const world = new ReplyWorld({ inference: new FakeInference("answer", 1) });
 
-  expect(await svc.reply(chat)).toBe("answered");
-  expect(await usage.consumed("tenant-a", PERIOD)).toBe(40);
-});
+    expect(await failureOf(world.replyTo([message], 1))).toEqual(new Error("inference failed"));
 
-it("returns the reservation when inference fails on our side (D62)", async () => {
-  const usage = new InMemoryUsageRepository();
-  const { service: svc } = await service(1_000_000, new FakeInference("answer", 1), usage);
+    expect(await world.usage.consumed("t", TODAY)).toBe(0);
+    expect(world.chatUsage.consumed(CHAT, TODAY)).toBe(0);
+  });
 
-  const error = await failureOf(svc.reply(chat));
-  expect(error).toBeInstanceOf(Error);
-  expect(await usage.consumed("tenant-a", PERIOD)).toBe(0);
+  it("charges a billed call that gave no text, and stores no reply (D73)", async () => {
+    const world = new ReplyWorld({ inference: new FakeInference("", 0, 40) });
+
+    const error = await failureOf(world.replyTo([message], 1));
+
+    expect(error).toEqual(new Error("inference returned no text"));
+    expect(await world.usage.consumed("t", TODAY)).toBe(40);
+    expect(await world.stored()).toEqual([message]);
+  });
 });

@@ -5,7 +5,6 @@ import {
   toTurns,
   type MessagesApi,
 } from "../../src/infra/anthropic-inference.ts";
-import { failureOf } from "../support/failure-of.ts";
 
 interface Block {
   readonly type: string;
@@ -67,7 +66,9 @@ describe("AnthropicInference", () => {
       messages: THREAD,
     });
 
-    expect(reply).toEqual({ text: "Olá!", tokens: 15 });
+    // 10 input tokens, plus 5 output tokens that cost five times as much (D72).
+    expect(reply).toEqual({ text: "Olá!", tokens: 35 });
+    expect(inference.maxOutputTokens).toBe(64);
     expect(api.calls).toEqual([EXPECTED_CALL]);
   });
 
@@ -89,22 +90,20 @@ describe("AnthropicInference", () => {
     ).toMatchObject({ text: "ab" });
   });
 
-  it("rejects when the response has no text", async () => {
+  it("reports the tokens of a billed call that gave no text (D73)", async () => {
     const inference = new AnthropicInference(new FakeMessagesApi([{ type: "thinking" }]), {
       model: "m",
       maxTokens: 1,
     });
 
-    const error = await failureOf(
-      inference.generateReply({
+    expect(
+      await inference.generateReply({
         systemPrompt: "s",
         sentAt: SENT_AT,
         timeZone: "America/Sao_Paulo",
         messages: [],
       }),
-    );
-
-    expect(error instanceof Error ? error.message : "").toBe("Anthropic returned no text content");
+    ).toEqual({ text: "", tokens: 35 });
   });
 });
 
@@ -128,7 +127,10 @@ describe("AnthropicSummarizer", () => {
     const api = new FakeMessagesApi([{ type: "text", text: " Resumo. " }]);
     const summarizer = new AnthropicSummarizer(api, { model: "m", maxTokens: 256 });
 
-    expect(await summarizer.summarize([{ role: "human", text: "oi" }])).toBe("Resumo.");
+    expect(await summarizer.summarize([{ role: "human", text: "oi" }])).toEqual({
+      text: "Resumo.",
+      tokens: 35,
+    });
     expect(summarizer.maxSummaryTokens).toBe(256);
     expect(api.calls).toHaveLength(1);
     expect(JSON.stringify(api.calls)).toContain("Summarize");
@@ -158,19 +160,18 @@ describe("AnthropicSummarizer", () => {
     ]);
   });
 
-  it("rejects when the model returns no text", async () => {
-    const summarizer = new AnthropicSummarizer(new FakeMessagesApi([]), {
-      model: "m",
-      maxTokens: 1,
-    });
-    const error = await failureOf(summarizer.summarize([{ role: "human", text: "oi" }]));
-    expect(error instanceof Error ? error.message : "").toBe("Anthropic returned no summary text");
-  });
-
-  it.each(["max_tokens", "refusal"])("rejects a summary stopped by %s", async (stopReason) => {
-    const api = new FakeMessagesApi([{ type: "text", text: "Resumo parc" }], stopReason);
+  it.each([
+    ["empty", [], "end_turn"],
+    ["cut at the token limit", [{ type: "text", text: "Resumo parc" }], "max_tokens"],
+    ["refused", [{ type: "text", text: "Não posso" }], "refusal"],
+  ])("gives no summary, but reports its tokens, when it is %s (D14, D73)", async (...args) => {
+    const [, content, stopReason] = args;
+    const api = new FakeMessagesApi(content, stopReason);
     const summarizer = new AnthropicSummarizer(api, { model: "m", maxTokens: 1 });
-    const error = await failureOf(summarizer.summarize([{ role: "human", text: "oi" }]));
-    expect(error instanceof Error ? error.message : "").toContain(stopReason);
+
+    expect(await summarizer.summarize([{ role: "human", text: "oi" }])).toEqual({
+      text: undefined,
+      tokens: 35,
+    });
   });
 });

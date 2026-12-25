@@ -19,7 +19,9 @@ Receive messages from SQS (one queue per tenant, FIFO group per chat), store eac
 - Do not answer a chat without claiming it (D71).
 - Do not break tenant isolation. Every read, write, and reference validates `tenantId`.
 - Do not edit a chat in place. The entries of a chat change only by appending one, or by being replaced whole by the compacted version. No partial edits, no partial deletes (D20).
-- Do not replace a chat that has grown since it was read. The new messages would be lost (D71).
+- Do not replace a chat without keeping the messages that arrived since it was read (D73).
+- Do not call Haiku outside the quota, for a reply or for a summary. Do not return the quota of a call that was billed (D62, D73).
+- Do not write back a reply with a delivery state read before the reply was resumed. It would be sent twice (D46).
 - Do not version chats. There are no snapshots, forks, rewinds, or version numbers (D33).
 - Do not build the thread in read or write order. Sort by the Lambda timestamp (D31), with each reply right after the message it answers (D68).
 - Do not delete an SQS message before it is stored in MongoDB (D25).
@@ -38,6 +40,6 @@ Receive messages from SQS (one queue per tenant, FIFO group per chat), store eac
 ## When finishing a change
 
 1. Check the invariants above and `docs/architecture.md`.
-2. Add or update tests for tenant isolation, deduplication under concurrent copies, acknowledgement after storing, retries of answered and unanswered chats, messages that arrive while a chat is being answered, and invalid compaction, when applicable.
+2. Add or update tests for tenant isolation, deduplication under concurrent copies, acknowledgement after storing, retries of answered and unanswered chats, messages that arrive while a chat is being answered, quota of the tenant and of the chat, and invalid compaction, when applicable.
 3. Run `bun run check` (the quality gate, see `docs/quality.md`). Do not suppress a rule with `eslint-disable` and do not adjust a limit to pass. If a rule seems wrong, record the doubt in `docs/decisions.md`.
 4. Report what changed, which checks ran, and which limitations remain.

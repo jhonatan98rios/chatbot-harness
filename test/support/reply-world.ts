@@ -1,0 +1,89 @@
+import type { ChatEntry, HumanEntry } from "../../src/domain/chat-entry.ts";
+import { InMemoryChatHistoryRepository } from "../../src/repositories/in-memory-chat-history-repository.ts";
+import { ChatCompactor } from "../../src/services/chat-compactor.ts";
+import { ChatReplyService, type ReplyOutcome } from "../../src/services/chat-reply-service.ts";
+import { QuotaGuard } from "../../src/services/quota-guard.ts";
+import { FakeInference } from "./fake-inference.ts";
+import { FakeSummarizer } from "./fake-summarizer.ts";
+import { InMemoryChatUsageRepository } from "./in-memory-chat-usage-repository.ts";
+import { InMemoryUsageRepository } from "./in-memory-usage-repository.ts";
+import { RecordingReplySender } from "./recording-reply-sender.ts";
+import { seedChat } from "./seed-chat.ts";
+
+export interface ReplyWorldOptions {
+  readonly inference?: FakeInference;
+  readonly summarizer?: FakeSummarizer;
+  readonly sender?: RecordingReplySender;
+  readonly limitTokens?: number;
+  readonly chatLimitTokens?: number;
+  readonly thresholdBytes?: number;
+  readonly maxBytes?: number;
+}
+
+/** 2023-11-14T22:13:25Z, which is still 19:13 in São Paulo. */
+export const NOW = 1_700_000_005_000;
+export const TODAY = "2023-11-14";
+export const CHAT = { tenantId: "t", chatId: "c" };
+
+/** One chat and the real reply, quota and compaction services over in-memory storage. */
+export class ReplyWorld {
+  readonly repository = new InMemoryChatHistoryRepository();
+  readonly usage = new InMemoryUsageRepository();
+  readonly chatUsage = new InMemoryChatUsageRepository();
+  readonly inference: FakeInference;
+  readonly summarizer: FakeSummarizer;
+  readonly sender: RecordingReplySender;
+  /** Entries dropped by each forced cut. */
+  readonly cuts: number[] = [];
+  readonly service: ChatReplyService;
+  now = NOW;
+
+  constructor(options: ReplyWorldOptions = {}) {
+    const limitTokens = options.limitTokens ?? 1_000_000;
+    this.inference = options.inference ?? new FakeInference("answer");
+    this.summarizer = options.summarizer ?? new FakeSummarizer();
+    this.sender = options.sender ?? new RecordingReplySender();
+    const quota = new QuotaGuard({
+      usage: this.usage,
+      chatUsage: this.chatUsage,
+      limitTokens,
+      chatLimitTokens: options.chatLimitTokens ?? limitTokens,
+    });
+    const { repository, inference, sender } = this;
+    const compactor = new ChatCompactor({
+      repository,
+      summarizer: this.summarizer,
+      quota,
+      thresholdBytes: options.thresholdBytes ?? 1_000_000,
+      forcedCut: {
+        maxBytes: options.maxBytes ?? 2_000_000,
+        onCut: (_chat, dropped) => this.cuts.push(dropped),
+      },
+    });
+    const now = (): number => this.now;
+    this.service = new ChatReplyService({ repository, inference, sender, now, quota, compactor });
+  }
+
+  /** Stores the chat, and answers its messages since `pendingSince`. */
+  async replyTo(entries: readonly ChatEntry[], pendingSince: number): Promise<ReplyOutcome> {
+    await seedChat(this.repository, CHAT, entries);
+    return this.service.reply({ ...CHAT, pendingSince });
+  }
+
+  stored(): Promise<readonly ChatEntry[]> {
+    return this.repository.findChat(CHAT.tenantId, CHAT.chatId);
+  }
+}
+
+export function human(
+  messageId: string,
+  receivedAt: number,
+  text = `text ${messageId}`,
+): HumanEntry {
+  return { role: "human", messageId, text, receivedAt };
+}
+
+/** The sent reply to one message. */
+export function answer(replyTo: string, receivedAt: number, text = `re ${replyTo}`): ChatEntry {
+  return { role: "assistant", replyTo, answers: [replyTo], text, receivedAt, delivery: "sent" };
+}

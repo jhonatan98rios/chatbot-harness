@@ -4,6 +4,7 @@ import { InMemoryChatHistoryRepository } from "../../src/repositories/in-memory-
 import type { ReplyFailure } from "../../src/services/due-chat-replier.ts";
 import { FakeInference } from "./fake-inference.ts";
 import { FakeSummarizer } from "./fake-summarizer.ts";
+import { InMemoryChatUsageRepository } from "./in-memory-chat-usage-repository.ts";
 import { InMemoryTenantRepository } from "./in-memory-tenant-repository.ts";
 import { InMemoryUsageRepository } from "./in-memory-usage-repository.ts";
 import { RecordingReplySender } from "./recording-reply-sender.ts";
@@ -29,6 +30,7 @@ export function tenantOf(tenantId: string, overrides: Partial<Tenant> = {}): Ten
 export class HarnessWorld {
   readonly repository = new InMemoryChatHistoryRepository();
   readonly usage = new InMemoryUsageRepository();
+  readonly chatUsage = new InMemoryChatUsageRepository();
   readonly sender = new RecordingReplySender();
   readonly summarizer = new FakeSummarizer();
   readonly failures: ReplyFailure[] = [];
@@ -40,15 +42,17 @@ export class HarnessWorld {
   ) {}
 
   /** A harness over the shared state. Another call is another process, or a restart. */
-  harness(limitTokens = 1_000_000): Harness {
+  harness(limitTokens = 1_000_000, chatLimitTokens = limitTokens): Harness {
     return createHarness({
       repository: this.repository,
       schedule: this.repository,
       tenants: new InMemoryTenantRepository(this.tenants),
       usage: this.usage,
-      quota: { limitTokens, reserveOutputTokens: 10 },
+      chatUsage: this.chatUsage,
+      quota: { limitTokens, chatLimitTokens },
       summarizer: this.summarizer,
       compactionThresholdBytes: 1_000_000,
+      forcedCut: { maxBytes: 2_000_000, onCut: () => undefined },
       inference: this.inference,
       sender: this.sender,
       debounceMs: DEBOUNCE_MS,

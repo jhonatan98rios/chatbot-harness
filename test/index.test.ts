@@ -4,6 +4,7 @@ import { InMemoryChatHistoryRepository } from "../src/repositories/in-memory-cha
 import { FakeInference } from "./support/fake-inference.ts";
 import { FakeSummarizer } from "./support/fake-summarizer.ts";
 import { DEBOUNCE_MS, HarnessWorld, RETRY_POLICY, tenantOf } from "./support/harness-world.ts";
+import { InMemoryChatUsageRepository } from "./support/in-memory-chat-usage-repository.ts";
 import { InMemoryTenantRepository } from "./support/in-memory-tenant-repository.ts";
 import { InMemoryUsageRepository } from "./support/in-memory-usage-repository.ts";
 import { RecordingReplySender } from "./support/recording-reply-sender.ts";
@@ -26,9 +27,11 @@ describe("entrypoint", () => {
       onReplyFailure: () => Promise.resolve(),
       tenants: new InMemoryTenantRepository([tenantOf(T)]),
       usage: new InMemoryUsageRepository(),
-      quota: { limitTokens: 1_000_000, reserveOutputTokens: 1024 },
+      chatUsage: new InMemoryChatUsageRepository(),
+      quota: { limitTokens: 1_000_000, chatLimitTokens: 200_000 },
       summarizer: new FakeSummarizer(),
       compactionThresholdBytes: 1_000_000,
+      forcedCut: { maxBytes: 2_000_000, onCut: () => undefined },
       inference: new FakeInference(),
       sender: new RecordingReplySender(),
     });

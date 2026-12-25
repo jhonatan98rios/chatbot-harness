@@ -79,15 +79,24 @@ describeMongo("keeps tenants and chats apart, and returns the mock system prompt
   expect(await repository.findTimeZone()).toBe("America/Sao_Paulo");
 });
 
-describeMongo("replaces a whole chat only if it has not grown (D71)", async () => {
-  const summary = { role: "summary" as const, text: "resumo", receivedAt: 1 };
+describeMongo("replaces the entries read and keeps the ones that arrived later (D73)", async () => {
+  // "$" would be read as a field path if the replacement were not a literal.
+  const summary = { role: "summary" as const, text: "$entries custa R$ 5", receivedAt: 1 };
+  const late = { ...human, messageId: "m2", text: "$late", receivedAt: 3 };
+  const chat = { tenantId: "t-replace", chatId: "c" };
   await repository.appendHumanIfAbsent("t-replace", "c", human);
   await repository.appendReplyIfAbsent("t-replace", "c", reply);
+  const read = await repository.findChat("t-replace", "c");
+  await repository.appendHumanIfAbsent("t-replace", "c", late);
 
-  expect(await repository.replaceChat("t-replace", "c", 1, [summary])).toBe(false);
-  expect(await repository.findChat("t-replace", "c")).toEqual([human, reply]);
-  expect(await repository.replaceChat("t-replace", "c", 2, [summary])).toBe(true);
-  expect(await repository.findChat("t-replace", "c")).toEqual([summary]);
+  expect(await repository.replaceHead({ ...chat, tenantId: "other" }, read, [summary])).toBe(false);
+  expect(await repository.replaceHead(chat, read, [summary])).toBe(true);
+  expect(await repository.findChat("t-replace", "c")).toEqual([summary, late]);
+
+  expect(await repository.replaceHead(chat, read, [])).toBe(false);
+  expect(await repository.replaceHead(chat, [], [summary])).toBe(false);
+  expect(await repository.replaceHead(chat, [summary, late], [late])).toBe(true);
+  expect(await repository.findChat("t-replace", "c")).toEqual([late]);
 });
 
 describeMongo("refuses a second reply to any message already answered (D46, D71)", async () => {
