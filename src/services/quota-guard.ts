@@ -58,8 +58,10 @@ export class QuotaGuard {
     const { text, inputTokens, outputTokens } = result;
     const replies = text === undefined || text === "" ? 0 : most.replies;
     const used = { replies, tokens: quotaTokens(inputTokens, outputTokens) };
-    await this.correct(chat, periods, most, used);
+    // The history first: if the process stops here, the real usage is kept, and the quota only has
+    // more reserved than used.
     await this.usage.record(chat, periods.day, { ...used, refused: 0, inputTokens, outputTokens });
+    await this.correct(chat, periods, most, used);
     return result;
   }
 

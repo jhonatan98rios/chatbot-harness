@@ -73,6 +73,10 @@ const usage = new MongoUsageRepository({
   history: mongo.db().collection("usage_history"),
 });
 await usage.ensureIndexes();
+const quota = quotaEnv(Bun.env);
+await Promise.all(
+  queues.map(({ tenantId }) => usage.publishLimits(tenantId, quota.limits, quota.chatLimits)),
+);
 const anthropic = new Anthropic({
   apiKey: requireEnv(Bun.env, "ANTHROPIC_API_KEY"),
   ...ANTHROPIC_LIMITS,
@@ -88,7 +92,7 @@ const harness = createHarness({
     log.write({ event: "reply-failed", ...failure, message: messageOf(error) }),
   tenants: tenantRepository,
   usage,
-  quota: quotaEnv(Bun.env),
+  quota,
   inference: new AnthropicInference(anthropic.messages, { model, maxTokens: MAX_OUTPUT_TOKENS }),
   sender: new FakeWhatsappSender(log),
   summarizer: new AnthropicSummarizer(anthropic.messages, { model, maxTokens: SUMMARY_MAX_TOKENS }),

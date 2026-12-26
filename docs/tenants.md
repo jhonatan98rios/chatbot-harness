@@ -53,7 +53,7 @@ Every Haiku call, for a reply or a summary, is limited by the quota of its tenan
 
 The panel is a separate Next.js application. It is not part of this repository, and the harness has no page or API for it. The harness writes the data below to MongoDB, and the panel only reads it.
 
-`tenant_usage`, one document per tenant, from its first call:
+`tenant_usage`, one document per tenant. The harness writes `limits` when it starts, and `day`, `week` and `month` from the first call:
 
 ```
 {
@@ -79,9 +79,9 @@ The panel is a separate Next.js application. It is not part of this repository, 
 
 Rules for the reader:
 
-- **A counter is reset only by the next call.** If its `period` is not the current one, its value is zero.
-- Read the limits from `limits`. They are the ones the harness applied last.
-- While a call runs, the counters include its reservation, so they can go down a little when it ends.
+- **To show usage, add up `usage_history`.** It has only what was billed. The week starts on Monday, and the days are in the time zone of the tenant.
+- `day`, `week` and `month` are the counters that enforce the quota, not a report. They include the reservations of running calls, and keep the reservation of a call whose process stopped. They are reset only by the next call: if `period` is not the current one, the value is zero.
+- Read the limits from `limits`. They are updated when the harness starts.
 - When listing chats, leave out `entries`: it holds the conversation.
 - Every query includes `tenantId` (§7).
 

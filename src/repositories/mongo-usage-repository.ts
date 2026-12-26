@@ -41,6 +41,24 @@ export class MongoUsageRepository implements UsageRepository {
     await history.createIndex({ createdAt: 1 }, ttl, undefined);
   }
 
+  /**
+   * Writes the limits in force to the tenant and to its chats, so that the panel has them before the
+   * first call, and right after they change. Call at startup.
+   */
+  async publishLimits(
+    tenantId: string,
+    limits: QuotaLimits,
+    chatLimits: QuotaLimits,
+  ): Promise<void> {
+    const { tenants, chats } = this.collections;
+    const update = { $set: { limits }, $setOnInsert: { updatedAt: new Date() } };
+    await tenants.updateOne({ tenantId }, update, { upsert: true });
+    await chats.updateMany(
+      { tenantId, usage: { $exists: true } },
+      { $set: { "usage.limits": chatLimits } },
+    );
+  }
+
   async reserve(
     owner: UsageOwner,
     periods: QuotaPeriods,

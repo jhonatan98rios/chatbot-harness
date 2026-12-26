@@ -105,6 +105,25 @@ describeMongo.each(["tenant", "chat"])("MongoUsageRepository counters of a %s (D
   });
 });
 
+describeMongo("MongoUsageRepository limits", () => {
+  it("publishes the limits before the first call, and changes them without losing usage", async () => {
+    const tenant = { tenantId: "limits" };
+    const chat = await ownerOf("chat", "limits");
+    await db.collection("chats").insertOne({ ...tenant, chatId: "unused", entries: [] });
+    await usage.publishLimits("limits", LIMITS, LIMITS);
+    expect(await stored(tenant)).toMatchObject({ limits: LIMITS });
+
+    await usage.reserve(tenant, THURSDAY, one(5), LIMITS);
+    await usage.reserve(chat, THURSDAY, one(5), LIMITS);
+    const [limits, chatLimits] = [everyWindow({ replies: 9 }), everyWindow({ replies: 3 })];
+    await usage.publishLimits("limits", limits, chatLimits);
+
+    expect(await stored(tenant)).toMatchObject({ limits, day: { replies: 1, tokens: 5 } });
+    expect(await stored(chat)).toMatchObject({ limits: chatLimits, day: { replies: 1 } });
+    expect(await stored({ ...tenant, chatId: "unused" })).toBeUndefined();
+  });
+});
+
 describeMongo("MongoUsageRepository documents", () => {
   it("does not create a chat, and keeps the messages of the one it counts", async () => {
     expect(await usage.reserve({ tenantId: "x", chatId: "no" }, THURSDAY, one(1), LIMITS)).toBe(
