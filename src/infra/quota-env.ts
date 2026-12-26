@@ -3,17 +3,18 @@ import type { QuotaPolicy } from "../services/quota-guard.ts";
 import { type Env, positiveIntegerEnv } from "./env.ts";
 
 /**
- * Limits of a tenant, set by the owner (D74). The month of tokens is about R$50 of Haiku 5.5, and the
- * day and the week are the same part of it as in the replies.
+ * Limits of a tenant, set by the owner (D74). The month costs at most about R$34.50: R$17 of
+ * Haiku 5.5, and R$17.50 at Meta, whose first 1,000 replies of a number are free. The day and the week
+ * of tokens are the same part of the month as in the replies.
  */
 const DEFAULT_LIMITS: QuotaLimits = {
-  day: { replies: 140, tokens: 4_100_000 },
-  week: { replies: 700, tokens: 20_500_000 },
-  month: { replies: 3_000, tokens: 88_000_000 },
+  day: { replies: 70, tokens: 1_400_000 },
+  week: { replies: 350, tokens: 7_000_000 },
+  month: { replies: 1_500, tokens: 30_000_000 },
 };
 
 /** Part of every limit of the tenant that one chat can use. */
-const DEFAULT_CHAT_PERCENT = 20;
+const DEFAULT_CHAT_PERCENT = 30;
 
 /** Reads the quota from `QUOTA_REPLIES_PER_*`, `QUOTA_TOKENS_PER_*` and `QUOTA_CHAT_PERCENT`. */
 export function quotaEnv(env: Env): QuotaPolicy {

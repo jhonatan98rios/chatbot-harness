@@ -37,12 +37,12 @@ Tenant configuration must not be duplicated across services.
 
 Every Haiku call, for a reply or a summary, is limited by the quota of its tenant and of its chat (D72, D73, D74).
 
-| Meter   | Counts                                                           | Day       | Week       | Month      |
-| ------- | ---------------------------------------------------------------- | --------- | ---------- | ---------- |
-| Replies | Replies generated. Meta charges for each one delivered.          | 140       | 700        | 3,000      |
-| Tokens  | Price of the calls, in Haiku input tokens. An output token is 5. | 4,100,000 | 20,500,000 | 88,000,000 |
+| Meter   | Counts                                                           | Day       | Week      | Month      |
+| ------- | ---------------------------------------------------------------- | --------- | --------- | ---------- |
+| Replies | Replies generated. Meta charges for each one delivered.          | 70        | 350       | 1,500      |
+| Tokens  | Price of the calls, in Haiku input tokens. An output token is 5. | 1,400,000 | 7,000,000 | 30,000,000 |
 
-- All limits apply at the same time. A chat has 20% of each one (`QUOTA_CHAT_PERCENT`).
+- All limits apply at the same time. A chat has 30% of each one (`QUOTA_CHAT_PERCENT`).
 - The day, the week (from Monday) and the month follow the tenant's time zone.
 - Before a call: one conditional update for the chat and one for the tenant, each adding to its three windows only if all of them stay under the limit. The reservation is one reply, plus the estimated input (UTF-8 bytes / 3) and the output limit. If either refuses, there is no call: a message stays stored without a reply (D59), and a chat is not summarized.
 - After the call: the counters are corrected to the actual usage. The estimate can be low for dense text, so a window can end above its limit by part of one call.
