@@ -159,6 +159,7 @@ Individual scripts: `lint`, `format:check`, `typecheck`, `deps:check`, `dead:che
 - Alarm on messages in the dead-letter queue and on given up replies (D30). Today the latter are only logged, as `reply-failed`.
 - Prometheus metrics endpoint (`METRICS_PORT`).
 - Logger (`docs/quality.md` requires one; `console` is forbidden in `src/`).
-- A quota per tenant plan: today all tenants have the same limits (D74). OpenAI fallback (D11). Media (out of scope, D10).
+- A quota per tenant plan: today all tenants have the same limits (D74). OpenAI fallback (D11).
+- Fixed reply to audio, video, image and sticker messages, saying that only text is understood. Today they fail validation and get no reply. The Lambda must send the message type (D15), and the reply must count toward the quota, because Meta charges for it (D74). Processing the media itself stays out of scope (D10).
 - CI (Q5) and gitleaks (installed later).
 - Verification of the Lambda field list against the Lambda (D15).

@@ -5,10 +5,11 @@ import { AnthropicInference, AnthropicSummarizer } from "./infra/anthropic-infer
 import { AwsSqsQueueClient } from "./infra/aws-sqs-queue-client.ts";
 import { positiveIntegerEnv, requireEnv } from "./infra/env.ts";
 import { quotaEnv } from "./infra/quota-env.ts";
-import { createFileLogSink } from "./infra/file-log.ts";
+import { bestEffort, createFileLogSink } from "./infra/file-log.ts";
 import { FakeWhatsappSender } from "./infra/fake-whatsapp-sender.ts";
 import { ReplyLoop } from "./infra/reply-loop.ts";
 import { SqsPoller } from "./infra/sqs-poller.ts";
+import { stopOnSignals } from "./infra/stop-signal.ts";
 import { createHarness } from "./index.ts";
 import { MongoChatHistoryRepository } from "./repositories/mongo-chat-history-repository.ts";
 import { MongoReplyScheduleRepository } from "./repositories/mongo-reply-schedule-repository.ts";
@@ -51,7 +52,10 @@ if (compactionThresholdBytes >= promptMaxBytes) {
   throw new Error("COMPACTION_THRESHOLD_BYTES must be below PROMPT_MAX_BYTES");
 }
 
-const log = createFileLogSink(Bun.env.WHATSAPP_LOG_FILE ?? "logs/whatsapp-outbox.log");
+const logFile = createFileLogSink(Bun.env.WHATSAPP_LOG_FILE ?? "logs/whatsapp-outbox.log");
+const log = bestEffort(logFile, (error) => {
+  process.stderr.write(`log write failed: ${messageOf(error)}\n`);
+});
 
 const mongo = new MongoClient(requireEnv(Bun.env, "MONGO_URI"));
 await mongo.connect();
@@ -98,7 +102,7 @@ const harness = createHarness({
   usage,
   quota,
   inference: new AnthropicInference(anthropic.messages, { model, maxTokens: MAX_OUTPUT_TOKENS }),
-  sender: new FakeWhatsappSender(log),
+  sender: new FakeWhatsappSender(logFile),
   summarizer: new AnthropicSummarizer(anthropic.messages, { model, maxTokens: SUMMARY_MAX_TOKENS }),
   compactionThresholdBytes,
   forcedCut: {
@@ -120,15 +124,12 @@ const replyLoop = new ReplyLoop({
   idle: () => Bun.sleep(REPLY_IDLE_MS),
 });
 
-let running = true;
-process.on("SIGINT", () => {
-  running = false;
-});
+const stop = stopOnSignals(process);
 
 await log.write({ event: "startup", queues });
 await Promise.all(
   queues.flatMap(({ tenantId, queueUrl }) => [
-    replyLoop.run(tenantId, () => running),
+    replyLoop.run(tenantId, stop.isRunning),
     new SqsPoller({
       client: queueClient,
       controller: new TenantBoundHandler(
@@ -136,7 +137,8 @@ await Promise.all(
         new LoggingMessageHandler(harness.controller, repository, log),
       ),
       onError,
-    }).run(queueUrl, () => running),
+      pause: stop.sleep,
+    }).run(queueUrl, stop.isRunning),
   ]),
 );
 await mongo.close();

@@ -36,7 +36,13 @@ export interface SqsPollerDeps {
   readonly controller: MessageHandler;
   /** Called for failed handling. The message stays in the queue and is redelivered. */
   readonly onError: (error: unknown, queueUrl: string) => Promise<void>;
+  /** Waits before polling again after a failed receive. */
+  readonly pause: (ms: number) => Promise<void>;
 }
+
+/** Wait after the first failed receive. It doubles with each failure in a row, up to the maximum. */
+const FIRST_PAUSE_MS = 1000;
+const MAX_PAUSE_MS = 60_000;
 
 /**
  * Receives messages from one FIFO queue and hands each one to the controller, in order.
@@ -55,13 +61,20 @@ export class SqsPoller {
     return messages.length;
   }
 
-  /** Polls until `isRunning` returns false. Checked between cycles. */
+  /**
+   * Polls until `isRunning` returns false. Checked between cycles. An unreachable queue is retried
+   * with growing waits: without them, the loop would spin and fill the log.
+   */
   async run(queueUrl: string, isRunning: () => boolean): Promise<void> {
+    let pauseMs = FIRST_PAUSE_MS;
     while (isRunning()) {
       try {
         await this.pollOnce(queueUrl);
+        pauseMs = FIRST_PAUSE_MS;
       } catch (error: unknown) {
         await this.deps.onError(error, queueUrl);
+        await this.deps.pause(pauseMs);
+        pauseMs = Math.min(pauseMs * 2, MAX_PAUSE_MS);
       }
     }
   }

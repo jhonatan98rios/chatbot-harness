@@ -65,6 +65,7 @@ it("removes a message after the controller acknowledges it", async () => {
     client: queue,
     controller: handlerOf({ ack: true }),
     onError: ignore,
+    pause: ignore,
   });
 
   expect(await poller.pollOnce(URL)).toBe(1);
@@ -74,7 +75,12 @@ it("removes a message after the controller acknowledges it", async () => {
 it("keeps a message that the controller did not acknowledge", async () => {
   const queue = new FakeQueue([one]);
   const handler = handlerOf({ outcome: { status: "scheduled" } });
-  const poller = new SqsPoller({ client: queue, controller: handler, onError: ignore });
+  const poller = new SqsPoller({
+    client: queue,
+    controller: handler,
+    onError: ignore,
+    pause: ignore,
+  });
 
   await poller.pollOnce(URL);
   expect(queue.removed).toEqual([]);
@@ -91,6 +97,7 @@ it("removes an invalid message and reports it", async () => {
       errors.push(error instanceof Error ? error.message : "");
       return Promise.resolve();
     },
+    pause: ignore,
   });
 
   await poller.pollOnce(URL);
@@ -105,6 +112,7 @@ it("keeps an invalid message in the queue when the dead-letter copy fails", asyn
     client: queue,
     controller: handlerOf({ outcome: { status: "rejected", issues: ["body: bad"] } }),
     onError: ignore,
+    pause: ignore,
   });
 
   await poller.pollOnce(URL);
@@ -128,6 +136,7 @@ it("reports a handling error and keeps the message in the queue", async () => {
       errors.push(error);
       return Promise.resolve();
     },
+    pause: ignore,
   });
 
   await poller.pollOnce(URL);
@@ -146,6 +155,7 @@ it("handles a batch in order and keeps polling until stopped", async () => {
     client: queue,
     controller: handlerOf({ ack: true }),
     onError: ignore,
+    pause: ignore,
   });
 
   await poller.run(URL, () => queue.receives < 2);
@@ -154,13 +164,15 @@ it("handles a batch in order and keeps polling until stopped", async () => {
   expect(queue.receives).toBe(2);
 });
 
-it("reports a failed receive and continues polling", async () => {
+it("reports failed receives and waits longer after each one, until a receive works", async () => {
+  const works = new Set([9]);
   let receives = 0;
   const errors: unknown[] = [];
+  const pauses: number[] = [];
   const client: QueueClient = {
     receive: () => {
       receives += 1;
-      return receives === 1 ? Promise.reject(new Error("network")) : Promise.resolve([]);
+      return works.has(receives) ? Promise.resolve([]) : Promise.reject(new Error("network"));
     },
     remove: ignore,
     send: ignore,
@@ -172,10 +184,14 @@ it("reports a failed receive and continues polling", async () => {
       errors.push(error);
       return Promise.resolve();
     },
+    pause: (ms) => {
+      pauses.push(ms);
+      return Promise.resolve();
+    },
   });
 
-  await poller.run(URL, () => receives < 2);
+  await poller.run(URL, () => receives < 10);
 
-  expect(errors).toHaveLength(1);
-  expect(receives).toBe(2);
+  expect(errors).toHaveLength(9);
+  expect(pauses).toEqual([1000, 2000, 4000, 8000, 16_000, 32_000, 60_000, 60_000, 1000]);
 });
