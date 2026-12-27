@@ -122,3 +122,9 @@ describeMongo("reads a reply stored before D71 as answering its own message", as
   expect(await repository.findChat("t", "old")).toEqual([reply]);
   expect(await repository.appendReplyIfAbsent("t", "old", reply)).toBe("exists");
 });
+
+describeMongo("keeps the media type of a message", async () => {
+  const audio = { ...human, text: "", media: "audio" as const };
+  await repository.appendHumanIfAbsent("t", "media", audio);
+  expect(await repository.findChat("t", "media")).toEqual([audio]);
+});

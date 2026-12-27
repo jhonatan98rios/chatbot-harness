@@ -46,3 +46,27 @@ describe("parseInboundMessage", () => {
     expect(result.issues.join("\n")).toContain("messageId");
   });
 });
+
+describe("parseInboundMessage with a type (D75)", () => {
+  it.each(["audio", "image", "sticker", "video"])("accepts %s with no text", (type) => {
+    const result = parseInboundMessage({ ...valid, type, text: undefined });
+    expect(result).toMatchObject({ ok: true, value: { media: type, text: "" } });
+  });
+
+  it("keeps the caption of media, and reads a blank one as none", () => {
+    const image = { ...valid, type: "image" };
+    expect(parseInboundMessage({ ...image, text: " how much? " })).toMatchObject({
+      value: { media: "image", text: "how much?" },
+    });
+    expect(parseInboundMessage({ ...image, text: "  " })).toMatchObject({ value: { text: "" } });
+  });
+
+  it("reads type text like no type, and still requires its text", () => {
+    expect(parseInboundMessage({ ...valid, type: "text" })).toEqual(parseInboundMessage(valid));
+    expect(parseInboundMessage({ ...valid, type: "text", text: undefined }).ok).toBe(false);
+  });
+
+  it("rejects a type it does not know", () => {
+    expect(parseInboundMessage({ ...valid, type: "location" }).ok).toBe(false);
+  });
+});

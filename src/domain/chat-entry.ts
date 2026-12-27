@@ -1,13 +1,16 @@
-import type { InboundMessage } from "./inbound-message.ts";
+import type { InboundMessage, MediaType } from "./inbound-message.ts";
 
 /** Delivery state of an assistant entry (decisions.md, D46). */
 export type Delivery = "pending" | "sending" | "sent" | "unconfirmed" | "rejected";
 
-/** A text message received from the customer. Key: `messageId`. */
+/** A message received from the customer. Key: `messageId`. */
 export interface HumanEntry {
   readonly role: "human";
   readonly messageId: string;
+  /** For media, its caption, or empty without one. */
   readonly text: string;
+  /** Set when the message is media. The file itself is not kept (D75). */
+  readonly media?: MediaType;
   /** Epoch milliseconds, the Lambda timestamp. */
   readonly receivedAt: number;
 }
@@ -43,6 +46,7 @@ export function toHumanEntry(message: InboundMessage): HumanEntry {
     role: "human",
     messageId: message.messageId,
     text: message.text,
+    ...(message.media === undefined ? {} : { media: message.media }),
     receivedAt: message.receivedAt,
   };
 }

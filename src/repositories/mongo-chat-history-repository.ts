@@ -1,6 +1,7 @@
 import { type Collection, type Filter, MongoServerError, type UpdateFilter } from "mongodb";
 import { z } from "zod";
 import type { AssistantEntry, ChatEntry, Delivery, HumanEntry } from "../domain/chat-entry.ts";
+import { MEDIA_TYPES } from "../domain/inbound-message.ts";
 import type {
   AppendOutcome,
   ChatHistoryRepository,
@@ -23,6 +24,7 @@ const entrySchema = z.discriminatedUnion("role", [
     role: z.literal("human"),
     messageId: z.string(),
     text: z.string(),
+    media: z.enum(MEDIA_TYPES).optional(),
     receivedAt: z.number(),
   }),
   z.object({

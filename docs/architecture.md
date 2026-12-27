@@ -116,7 +116,9 @@ Rules:
 
 ## 9. Media
 
-Out of initial scope. When it enters: S3 references in the chat, binaries downloaded only for inference, with concurrency and size limits.
+The harness does not open media. It answers audio, images, stickers and videos with a fixed notice asking for text, or lets the model answer the caption (D75).
+
+Processing the files is out of initial scope (D10). When it enters: S3 references in the chat, binaries downloaded only for inference, with concurrency and size limits.
 
 ## 10. Observability
 

@@ -35,6 +35,11 @@ function toThreadMessage(entry: ChatEntry): ThreadMessage {
   if (entry.role === "summary") {
     return { role: "human", text: `Summary of the earlier conversation:\n${entry.text}` };
   }
+  if (entry.role === "human" && entry.media !== undefined) {
+    // Without this note, the model would not know what the customer refers to.
+    const note = `[The customer sent this type of media: ${entry.media}. You cannot open it.]`;
+    return { role: "human", text: `${note}\n${entry.text}`.trim() };
+  }
   return { role: entry.role, text: entry.text };
 }
 
@@ -46,6 +51,14 @@ export function unanswered(entries: readonly ChatEntry[]): readonly HumanEntry[]
   return inConversationOrder(entries).filter(
     (entry): entry is HumanEntry => entry.role === "human" && !answered.has(entry.messageId),
   );
+}
+
+/**
+ * True when everything waiting for a reply is media without a caption, so there is nothing for the
+ * model to read (D75). A text of any age still waiting makes it false: the model answers it.
+ */
+export function onlyMediaWaits(entries: readonly ChatEntry[]): boolean {
+  return unanswered(entries).every((entry) => entry.media !== undefined && entry.text === "");
 }
 
 /** Most messages one reply covers. The model reads older ones of a longer burst as context (D71). */

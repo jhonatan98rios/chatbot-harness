@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { createHarness, HARNESS_NAME } from "../src/index.ts";
 import { InMemoryChatHistoryRepository } from "../src/repositories/in-memory-chat-history-repository.ts";
+import { MEDIA_NOTICE } from "../src/services/chat-reply-service.ts";
 import { FakeInference } from "./support/fake-inference.ts";
 import { FakeSummarizer } from "./support/fake-summarizer.ts";
 import { DEBOUNCE_MS, HarnessWorld, RETRY_POLICY, tenantOf } from "./support/harness-world.ts";
@@ -105,5 +106,21 @@ describe("debounce state (D71)", () => {
     world.now += 5_000;
     await harness.replier.replyNext(T);
     expect(world.sender.sent.map((reply) => reply.chatId)).toEqual(["chat-1", "chat-2"]);
+  });
+});
+
+describe("media end to end (D75)", () => {
+  it("answers an audio from the queue with the notice, after the debounce", async () => {
+    const world = new HarnessWorld([tenantOf(T)]);
+    const harness = world.harness();
+    const timestamp = Math.floor(world.now / 1000);
+    const body = { tenantId: T, chatId: C, messageId: "m1", timestamp, type: "audio" };
+
+    const outcome = await harness.controller.handle(JSON.stringify(body), () => Promise.resolve());
+    expect(outcome.status).toBe("scheduled");
+    world.now += DEBOUNCE_MS;
+    expect(await harness.replier.replyNext(T)).toBe(true);
+
+    expect(world.sender.sent.map((sent) => sent.text)).toEqual([MEDIA_NOTICE]);
   });
 });

@@ -1,6 +1,6 @@
 import type { AssistantEntry, ChatEntry } from "../domain/chat-entry.ts";
 import type { ThreadMessage } from "../domain/thread-message.ts";
-import { messagesToAnswer, toThreadMessages } from "../domain/thread.ts";
+import { messagesToAnswer, onlyMediaWaits, toThreadMessages } from "../domain/thread.ts";
 import { periodsFor, quotaTokens, type QuotaPeriods } from "../domain/quota.ts";
 import { estimateTokens } from "../domain/text-size.ts";
 import type { ChatHistoryRepository, ChatRef } from "../repositories/chat-history-repository.ts";
@@ -29,6 +29,14 @@ export interface Inference {
   readonly maxOutputTokens: number;
   generateReply(request: InferenceRequest): Promise<InferenceResult>;
 }
+
+/**
+ * Reply to media, which the harness cannot open (D75). Fixed, so it uses no tokens and never invents
+ * what was in the file. In Portuguese, the language of the customers of every tenant.
+ */
+export const MEDIA_NOTICE =
+  "Desculpe, ainda não consigo abrir áudios, vídeos, imagens ou figurinhas. " +
+  "Pode me mandar por texto, por favor?";
 
 /** Ports and settings of the reply service. */
 export interface ChatReplyDeps {
@@ -62,7 +70,7 @@ export type ReplyOutcome = "answered" | "nothing-pending" | "no-quota" | "in-pro
  *
  * 1. Read the chat. Finish any reply an earlier attempt left `pending` or `sending` (D46).
  * 2. Cut the oldest messages of a chat too large to send (D73).
- * 3. Call inference under the quota. Without quota, stop: the messages are stored, not answered (D59).
+ * 3. Call inference under the quota, or take the fixed notice when only media waits (D75). Without quota, stop: the messages are stored, not answered (D59).
  * 4. Store the reply as `pending` with the messages it answers, send it, mark it `sent`.
  * 5. Compact the chat, also under the quota (D73). The customer already has the reply.
  *
@@ -90,7 +98,9 @@ export class ChatReplyService {
     const sentAt = now();
     const periods = periodsFor(sentAt, timeZone);
     const messages = toThreadMessages(thread);
-    const text = await this.generate(chat, periods, { systemPrompt, sentAt, timeZone, messages });
+    const text = onlyMediaWaits(thread)
+      ? await this.mediaNotice(chat, periods)
+      : await this.generate(chat, periods, { systemPrompt, sentAt, timeZone, messages });
     if (text === undefined) return "no-quota";
 
     const reply: AssistantEntry = {
@@ -121,6 +131,13 @@ export class ChatReplyService {
     }
     // Read again: the cut writes entries back, and an old delivery state would send a reply twice.
     return repository.findChat(chat.tenantId, chat.chatId);
+  }
+
+  /** The notice, charged as one reply, because Meta bills it like any other. Undefined without quota. */
+  private async mediaNotice(chat: ChatRef, periods: QuotaPeriods): Promise<string | undefined> {
+    const notice = { text: MEDIA_NOTICE, inputTokens: 0, outputTokens: 0 };
+    const most = { replies: 1, tokens: 0 };
+    return (await this.deps.quota.run(chat, periods, most, () => Promise.resolve(notice)))?.text;
   }
 
   /** The reply text. Undefined, with no call made, when there is no quota. */

@@ -140,7 +140,8 @@ Individual scripts: `lint`, `format:check`, `typecheck`, `deps:check`, `dead:che
 
 - Local infrastructure: LocalStack with three SQS FIFO queues (`docker-compose.yml`, `localstack/init`).
 - Quality gate: `bun run check` passes (format, lint, typecheck, layer rules, dead code, duplication, tests with coverage). The MongoDB adapter tests use the MongoDB Atlas cluster of `MONGO_URI`, each file in its own `harness_test_*` database, dropped at the end; without `MONGO_URI` they are skipped and the coverage step fails.
-- Edge validation of inbound messages (`src/dtos/inbound-message.dto.ts`): tenant, chat, message id, timestamp (epoch seconds), text up to 4096 characters, not blank. Invalid input is rejected.
+- Edge validation of inbound messages (`src/dtos/inbound-message.dto.ts`): tenant, chat, message id, timestamp (epoch seconds), type (text when absent), text up to 4096 characters, not blank. Media can have no text. Invalid input is rejected.
+- Fixed reply to audio, image, sticker and video, inside the quota (D75). It works once the Lambda sends `type`.
 - Debounce stored in the chat document, with claims and retries (D71, D30), tested against MongoDB.
 - `ChatReplyService` with stored replies and delivery states (D45, D46), tested with fakes.
 - `ChatHistoryRepository`, `Inference`, `ReplySender`, and `QueueClient` ports, with the adapters listed above.
@@ -159,7 +160,6 @@ Individual scripts: `lint`, `format:check`, `typecheck`, `deps:check`, `dead:che
 - Alarm on messages in the dead-letter queue and on given up replies (D30). Today the latter are only logged, as `reply-failed`.
 - Prometheus metrics endpoint (`METRICS_PORT`).
 - Logger (`docs/quality.md` requires one; `console` is forbidden in `src/`).
-- A quota per tenant plan: today all tenants have the same limits (D74). OpenAI fallback (D11).
-- Fixed reply to audio, video, image and sticker messages, saying that only text is understood. Today they fail validation and get no reply. The Lambda must send the message type (D15), and the reply must count toward the quota, because Meta charges for it (D74). Processing the media itself stays out of scope (D10).
+- A quota per tenant plan: today all tenants have the same limits (D74). OpenAI fallback (D11). Reading the content of media (out of scope, D10).
 - CI (Q5) and gitleaks (installed later).
 - Verification of the Lambda field list against the Lambda (D15).
