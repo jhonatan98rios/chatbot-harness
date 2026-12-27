@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { type Collection, type Db, MongoClient } from "mongodb";
 import { parseTenant } from "../../src/dtos/tenant.dto.ts";
-import { MongoTenantRepository } from "../../src/repositories/mongo-tenant-repository.ts";
+import {
+  type InvalidTenant,
+  MongoTenantRepository,
+} from "../../src/repositories/mongo-tenant-repository.ts";
 import { dropTestDatabase, testDatabaseName } from "../support/test-database.ts";
 
 // Runs only when MONGO_URI is set. Uses its own database, dropped at the end.
@@ -20,6 +23,7 @@ let client: MongoClient | undefined;
 let testDb: Db | undefined;
 let repository: MongoTenantRepository;
 let tenants: Collection | undefined;
+const reported: InvalidTenant[] = [];
 
 beforeAll(async () => {
   if (uri === undefined) return;
@@ -45,7 +49,10 @@ beforeAll(async () => {
     },
     { ...doc, tenantId: "tenant-c", slug: "client-c", status: "active" },
   ]);
-  repository = new MongoTenantRepository(collection, parseTenant);
+  repository = new MongoTenantRepository(collection, parseTenant, (invalid) => {
+    reported.push(invalid);
+    return Promise.resolve();
+  });
 });
 
 afterAll(async () => {
@@ -62,6 +69,23 @@ describeMongo("MongoTenantRepository", () => {
   it("lists only active tenants with a queue", async () => {
     const listed = await repository.listActiveWithQueue();
     expect(listed.map((tenant) => tenant.tenantId)).toEqual(["tenant-a"]);
+  });
+
+  it("leaves out and reports an invalid tenant, and still lists the others", async () => {
+    if (tenants === undefined) throw new Error("tenants collection not initialised");
+    await tenants.insertOne({
+      ...doc,
+      systemPrompt: null,
+      tenantId: "tenant-broken",
+      slug: "client-broken",
+      status: "active",
+      queueUrl: "https://localstack.example.test/q/broken.fifo",
+    });
+    const listed = await repository.listActiveWithQueue();
+    expect(listed.map((tenant) => tenant.tenantId)).toEqual(["tenant-a"]);
+    expect(reported).toHaveLength(1);
+    expect(reported[0]).toMatchObject({ tenantId: "tenant-broken", slug: "client-broken" });
+    expect(reported[0]?.issues.join()).toContain("systemPrompt");
   });
 
   it("throws when a stored document is invalid", async () => {

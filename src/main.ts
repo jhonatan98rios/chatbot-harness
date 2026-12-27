@@ -59,13 +59,17 @@ const repository = new MongoChatHistoryRepository(mongo.db().collection("chats")
 await repository.ensureIndexes();
 const schedule = new MongoReplyScheduleRepository(mongo.db().collection("chats"));
 await schedule.ensureIndexes();
-const tenantRepository = new MongoTenantRepository(mongo.db().collection("tenants"), parseTenant);
+const tenantRepository = new MongoTenantRepository(
+  mongo.db().collection("tenants"),
+  parseTenant,
+  (invalid) => log.write({ event: "invalid-tenant", ...invalid }),
+);
 const tenants = await tenantRepository.listActiveWithQueue();
 const queues = tenants.flatMap((tenant) =>
   tenant.queueUrl === undefined ? [] : [{ tenantId: tenant.tenantId, queueUrl: tenant.queueUrl }],
 );
 if (queues.length === 0) {
-  throw new Error("no active tenant with a queue in the tenants collection");
+  throw new Error("no valid active tenant with a queue in the tenants collection");
 }
 const usage = new MongoUsageRepository({
   tenants: mongo.db().collection("tenant_usage"),

@@ -95,6 +95,7 @@ Unchanged from the architecture. Every chat document has `tenantId`. Every query
 - Each main queue `harness-<slug>.fifo` has a dead-letter queue `harness-<slug>-dlq.fifo`, created with it (FIFO). The main queue's redrive policy sends a message to the dead-letter queue after 5 receives without deletion (D30). The harness derives the dead-letter URL from the main queue URL and does not store it in the tenant document.
 - Until the admin system exists, a seed tenant document points `queueUrl` at a queue already created by the LocalStack init script (e.g. `harness-client-a.fifo`). The harness does not create queues.
 - At startup the harness reads tenants with a `queueUrl` and runs one poller and one reply loop per tenant (D71). The Lambda publishes for every tenant, so the gateway (§6) decides per message.
+- A tenant document that fails validation at startup is skipped and logged as `invalid-tenant`, with its ids and the fields at fault. The other tenants start. The skipped tenant is not served until its document is fixed and the harness restarts; its messages wait in its queue, up to the retention time of the queue. The harness does not start if no valid tenant is left.
 - Every message is processed in the context of its tenant. Rules for retries are in D25, D30, D45, and D46.
 
 ## 6. Blocked Messages

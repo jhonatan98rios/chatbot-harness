@@ -8,6 +8,9 @@ import type { Tenant } from "../domain/tenant.ts";
 export interface TenantRepository {
   /** The tenant with this id, or null when it does not exist. */
   findById(tenantId: string): Promise<Tenant | null>;
-  /** Tenants with status `active` and a provisioned `queueUrl`. Used at startup. */
+  /**
+   * Tenants with status `active` and a provisioned `queueUrl`. Used at startup.
+   * A tenant whose stored data is invalid is left out, and does not fail the listing.
+   */
   listActiveWithQueue(): Promise<readonly Tenant[]>;
 }
