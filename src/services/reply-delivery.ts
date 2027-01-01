@@ -1,5 +1,6 @@
 import type { AssistantEntry } from "../domain/chat-entry.ts";
 import type { ChatHistoryRepository } from "../repositories/chat-history-repository.ts";
+import type { ErrorReporter } from "./error-reporter.ts";
 
 export interface OutboundReply {
   readonly tenantId: string;
@@ -28,6 +29,7 @@ export class ReplyDelivery {
   constructor(
     private readonly repository: Pick<ChatHistoryRepository, "moveDelivery">,
     private readonly sender: ReplySender,
+    private readonly errors: ErrorReporter,
   ) {}
 
   /**
@@ -42,7 +44,9 @@ export class ReplyDelivery {
     if (reply.delivery === "sending") {
       // Outcome unknown: the previous attempt may have reached WhatsApp. Never send again (D46).
       const ref = { tenantId, chatId, replyTo: reply.replyTo };
-      await this.repository.moveDelivery(ref, "sending", "unconfirmed");
+      if (await this.repository.moveDelivery(ref, "sending", "unconfirmed")) {
+        await this.errors.report({ tenantId, chatId, code: "reply_unconfirmed" });
+      }
     }
     return true;
   }

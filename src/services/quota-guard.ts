@@ -1,6 +1,7 @@
 import { quotaTokens, type QuotaLimits, type QuotaPeriods, type Usage } from "../domain/quota.ts";
 import type { ChatRef } from "../repositories/chat-history-repository.ts";
 import type { UsageRepository } from "../repositories/usage-repository.ts";
+import type { ErrorReporter } from "./error-reporter.ts";
 
 /** Quota of a tenant, and the part of it that each of its chats can use (D74). */
 export interface QuotaPolicy {
@@ -26,6 +27,7 @@ export class QuotaGuard {
   constructor(
     private readonly usage: UsageRepository,
     private readonly policy: QuotaPolicy,
+    private readonly errors: ErrorReporter,
   ) {}
 
   /**
@@ -44,7 +46,7 @@ export class QuotaGuard {
   ): Promise<T | undefined> {
     if (!(await this.reserve(chat, periods, most))) {
       // A summary that does not run is not a missing reply.
-      if (most.replies > 0) await this.usage.record(chat, periods.day, { ...NOTHING, refused: 1 });
+      if (most.replies > 0) await this.refuse(chat, periods);
       return undefined;
     }
     let result: T;
@@ -63,6 +65,11 @@ export class QuotaGuard {
     await this.usage.record(chat, periods.day, { ...used, refused: 0, inputTokens, outputTokens });
     await this.correct(chat, periods, most, used);
     return result;
+  }
+
+  private async refuse({ tenantId, chatId }: ChatRef, periods: QuotaPeriods): Promise<void> {
+    await this.usage.record({ tenantId, chatId }, periods.day, { ...NOTHING, refused: 1 });
+    await this.errors.report({ tenantId, chatId, code: "quota_exhausted" });
   }
 
   private async reserve(chat: ChatRef, periods: QuotaPeriods, most: Usage): Promise<boolean> {

@@ -8,6 +8,7 @@ import { FakeInference } from "./fake-inference.ts";
 import { FakeSummarizer } from "./fake-summarizer.ts";
 import { InMemoryUsageRepository } from "./in-memory-usage-repository.ts";
 import { everyWindow } from "./quota-limits.ts";
+import { RecordingErrorEvents } from "./recording-error-events.ts";
 import { RecordingReplySender } from "./recording-reply-sender.ts";
 import { seedChat } from "./seed-chat.ts";
 
@@ -33,6 +34,7 @@ export const DUE = { ...CHAT, systemPrompt: "prompt" };
 export class ReplyWorld {
   readonly repository = new InMemoryChatHistoryRepository();
   readonly usage = new InMemoryUsageRepository();
+  readonly errors = new RecordingErrorEvents();
   readonly inference: FakeInference;
   readonly summarizer: FakeSummarizer;
   readonly sender: RecordingReplySender;
@@ -45,10 +47,12 @@ export class ReplyWorld {
     this.inference = options.inference ?? new FakeInference("answer");
     this.summarizer = options.summarizer ?? new FakeSummarizer();
     this.sender = options.sender ?? new RecordingReplySender();
-    const quota = new QuotaGuard(this.usage, {
+    const policy = {
       limits: everyWindow(options.limits),
       chatLimits: everyWindow(options.chatLimits),
-    });
+    };
+    const errors = this.errors.reporter;
+    const quota = new QuotaGuard(this.usage, policy, errors);
     const { repository, inference, sender } = this;
     const compactor = new ChatCompactor({
       repository,
@@ -61,7 +65,15 @@ export class ReplyWorld {
       },
     });
     const now = (): number => this.now;
-    this.service = new ChatReplyService({ repository, inference, sender, now, quota, compactor });
+    this.service = new ChatReplyService({
+      repository,
+      inference,
+      sender,
+      now,
+      quota,
+      compactor,
+      errors,
+    });
   }
 
   /** Stores the chat, and answers its messages since `pendingSince`. */

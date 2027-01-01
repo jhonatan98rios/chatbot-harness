@@ -5,6 +5,7 @@ import { periodsFor, quotaTokens, type QuotaPeriods } from "../domain/quota.ts";
 import { estimateTokens } from "../domain/text-size.ts";
 import type { ChatHistoryRepository, ChatRef } from "../repositories/chat-history-repository.ts";
 import type { Compactor } from "./chat-compactor.ts";
+import type { ErrorReporter } from "./error-reporter.ts";
 import type { ModelCall, QuotaGuard } from "./quota-guard.ts";
 import { ReplyDelivery, type ReplySender } from "./reply-delivery.ts";
 
@@ -46,6 +47,7 @@ export interface ChatReplyDeps {
   readonly now: () => number;
   readonly quota: QuotaGuard;
   readonly compactor: Compactor;
+  readonly errors: ErrorReporter;
 }
 
 /** A chat to answer. Unanswered messages older than `pendingSince` are only context (D60, D71). */
@@ -81,7 +83,7 @@ export class ChatReplyService {
   private readonly delivery: ReplyDelivery;
 
   constructor(private readonly deps: ChatReplyDeps) {
-    this.delivery = new ReplyDelivery(deps.repository, deps.sender);
+    this.delivery = new ReplyDelivery(deps.repository, deps.sender, deps.errors);
   }
 
   async reply({ tenantId, chatId, pendingSince, systemPrompt }: DueChat): Promise<ReplyOutcome> {

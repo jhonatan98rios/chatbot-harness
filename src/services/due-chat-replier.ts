@@ -5,6 +5,7 @@ import type {
 } from "../repositories/reply-schedule-repository.ts";
 import type { TenantRepository } from "../repositories/tenant-repository.ts";
 import type { DueChat, ReplyOutcome } from "./chat-reply-service.ts";
+import type { ErrorReporter } from "./error-reporter.ts";
 
 /** Limits of one attempt to answer a chat, and of its retries. */
 export interface ReplyRetryPolicy {
@@ -32,6 +33,7 @@ export interface DueChatReplierDeps {
   readonly now: () => number;
   readonly policy: ReplyRetryPolicy;
   readonly onFailure: (failure: ReplyFailure) => Promise<void>;
+  readonly errors: ErrorReporter;
 }
 
 /**
@@ -82,10 +84,11 @@ export class DueChatReplier {
   }
 
   private async fail(claim: ClaimedChat, error: unknown): Promise<void> {
-    const { schedule, now, policy, onFailure } = this.deps;
+    const { schedule, now, policy, onFailure, errors } = this.deps;
     const { tenantId, chatId, attempts } = claim;
     const gaveUp = attempts >= policy.maxAttempts;
     await onFailure({ tenantId, chatId, attempts, gaveUp, error });
+    if (gaveUp) await errors.report({ tenantId, chatId, code: "reply_attempts_exhausted" });
     // Given up, the messages stay stored. The next one of the chat schedules a reply to all (D60).
     await (gaveUp ? schedule.complete(claim) : schedule.retry(claim, now() + policy.retryMs));
   }

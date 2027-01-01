@@ -3,6 +3,7 @@ import type { Usage } from "../../src/domain/quota.ts";
 import { QuotaGuard } from "../../src/services/quota-guard.ts";
 import { failureOf } from "../support/failure-of.ts";
 import { InMemoryUsageRepository } from "../support/in-memory-usage-repository.ts";
+import { RecordingErrorEvents } from "../support/recording-error-events.ts";
 import { everyWindow } from "../support/quota-limits.ts";
 
 const DAY = "2026-12-24";
@@ -15,7 +16,9 @@ const replyOf = (inputTokens: number, text = "ok") => ({ text, inputTokens, outp
 function setup(tenant: Partial<Usage>, perChat: Partial<Usage>) {
   const usage = new InMemoryUsageRepository();
   const limits = everyWindow(tenant);
-  const guard = new QuotaGuard(usage, { limits, chatLimits: everyWindow(perChat) });
+  const errors = new RecordingErrorEvents();
+  const policy = { limits, chatLimits: everyWindow(perChat) };
+  const guard = new QuotaGuard(usage, policy, errors.reporter);
   /** Usage of the tenant and of the chat. */
   const used = () => [usage.used({ tenantId: "t" }, "day", DAY), usage.used(chat, "day", DAY)];
   const spend = (ref: typeof chat, tokens: number) =>

@@ -82,6 +82,7 @@ tenants: { tenantId, systemPrompt, ... }   // written by the admin system (tenan
 - Delivery transitions: conditional updates on one assistant entry, from the expected state (D46).
 - Cut and compaction: replacement of the entries read (section 8), conditional on the last of them being in its place. Entries appended meanwhile are kept. No versions.
 - Quota: conditional update of the counters of the chat (`usage`) and of the tenant (`tenant_usage`). A history per chat and day is in `usage_history` (D74).
+- Error events: one counter per tenant, hour, code and chat in `error_events` (D76).
 - Every query and update includes `tenantId`.
 
 ## 6. Payload
@@ -138,13 +139,15 @@ Initial suggestion (to be confirmed):
 
 `unconfirmed`, `rejected`, and dead-letter queue depth are alerted. Never use message content as a label.
 
+Errors that a tenant or the owner must know about are also counted in `error_events`, with an expiry of 30 days, for the admin panel (D76). The format and the codes are in tenants.md §3.
+
 ## 11. Code layout
 
 ```
 src/
   domain/        entities and pure rules (thread order, pending messages, compaction plan, tenant gate). No imports from other layers.
   dtos/          edge validation with zod. Turns untrusted input into domain types.
-  repositories/  storage ports (chats, tenants, usage) and their MongoDB adapters. Depends on domain only.
+  repositories/  storage ports (chats, tenants, usage, error events) and their MongoDB adapters. Depends on domain only.
   services/      intake with the gateway, due chat replier, reply flow, reply delivery, compaction, quota. Dependencies come from the constructor.
   controllers/   entry point of each input (SQS body today). Decodes, validates, calls a service.
   index.ts       composition root. Starts nothing.

@@ -53,16 +53,17 @@ Dependencies point inward. `dependency-cruiser` enforces the rules (see [docs/qu
 
 ### Ports and adapters
 
-| Port                      | Adapter today                                         | Planned                       |
-| ------------------------- | ----------------------------------------------------- | ----------------------------- |
-| `ChatHistoryRepository`   | `MongoChatHistoryRepository`                          | —                             |
-| `ReplyScheduleRepository` | `MongoReplyScheduleRepository` (debounce, D71)        | —                             |
-| `Inference`               | `AnthropicInference` (Messages API, Haiku)            | —                             |
-| `Summarizer`              | `AnthropicSummarizer` (compaction, D14)               | —                             |
-| `TenantRepository`        | `MongoTenantRepository` (read only, D56)              | —                             |
-| `UsageRepository`         | `MongoUsageRepository` (quota and usage history, D74) | —                             |
-| `ReplySender`             | `FakeWhatsappSender` (writes to the log file)         | WhatsApp Cloud API (D16, D49) |
-| `QueueClient`             | `AwsSqsQueueClient` (AWS SDK, LocalStack or AWS)      | —                             |
+| Port                      | Adapter today                                           | Planned                       |
+| ------------------------- | ------------------------------------------------------- | ----------------------------- |
+| `ChatHistoryRepository`   | `MongoChatHistoryRepository`                            | —                             |
+| `ReplyScheduleRepository` | `MongoReplyScheduleRepository` (debounce, D71)          | —                             |
+| `Inference`               | `AnthropicInference` (Messages API, Haiku)              | —                             |
+| `Summarizer`              | `AnthropicSummarizer` (compaction, D14)                 | —                             |
+| `TenantRepository`        | `MongoTenantRepository` (read only, D56)                | —                             |
+| `UsageRepository`         | `MongoUsageRepository` (quota and usage history, D74)   | —                             |
+| `ErrorEventRepository`    | `MongoErrorEventRepository` (errors for the panel, D76) | —                             |
+| `ReplySender`             | `FakeWhatsappSender` (writes to the log file)           | WhatsApp Cloud API (D16, D49) |
+| `QueueClient`             | `AwsSqsQueueClient` (AWS SDK, LocalStack or AWS)        | —                             |
 
 ### State
 
@@ -150,6 +151,7 @@ Individual scripts: `lint`, `format:check`, `typecheck`, `deps:check`, `dead:che
 - MongoDB adapters for chats, tenants, and usage, with atomic appends (D42) and an atomic quota counter (D58).
 - Tenant gateway (D59, in `MessageIntakeService`), quota of replies and tokens per day, week and month, per tenant and per chat (D58, D62, D74), compaction with a forced cut (D14, D61, D73).
 - Dead-letter queues for invalid messages and for messages that could not be stored 5 times (D29, D30).
+- Error events for the admin panel in `error_events`, kept for 30 days (D76).
 - Composition root `createHarness(ports)`.
 
 ### Not built yet
@@ -157,7 +159,7 @@ Individual scripts: `lint`, `format:check`, `typecheck`, `deps:check`, `dead:che
 - Time zone per tenant (today: America/Sao_Paulo for all).
 - WhatsApp Cloud API send and its error handling (D16, D49).
 - Concurrency limit for inference (`MAX_CONCURRENT_INFERENCES`).
-- Alarm on messages in the dead-letter queue and on given up replies (D30). Today the latter are only logged, as `reply-failed`.
+- Alarm on messages in the dead-letter queue and on given up replies (D30). Today nobody is notified: given up replies are logged as `reply-failed` and shown in the panel (D76).
 - Prometheus metrics endpoint (`METRICS_PORT`).
 - Logger (`docs/quality.md` requires one; `console` is forbidden in `src/`).
 - A quota per tenant plan: today all tenants have the same limits (D74). OpenAI fallback (D11). Reading the content of media (out of scope, D10).

@@ -77,6 +77,30 @@ The panel is a separate Next.js application. It is not part of this repository, 
 - `refused`: times the chat was due for a reply and there was no quota.
 - `inputTokens` and `outputTokens`: as billed by Anthropic, to compute the real cost with the prices of the day.
 
+`error_events`, what went wrong (D76). One document per tenant, hour, code and chat, deleted 30 days after `lastSeenAt`:
+
+```
+{
+  tenantId,
+  hour: "2026-12-24T15",                              // UTC
+  code, chatId,                                       // chatId is null when the error is not of one chat
+  severity: "warning" | "error",
+  source: "harness",
+  count,
+  firstSeenAt, lastSeenAt, expiresAt                  // dates
+}
+```
+
+| Code                       | Severity  | When                                                                        |
+| -------------------------- | --------- | --------------------------------------------------------------------------- |
+| `quota_exhausted`          | `warning` | A chat was due for a reply and there was no quota.                          |
+| `reply_unconfirmed`        | `warning` | The send was interrupted or failed. The reply may not have arrived (D46).   |
+| `reply_attempts_exhausted` | `error`   | Every attempt to reply failed (D30).                                        |
+| `invalid_message`          | `error`   | A queue message was invalid and went to the dead-letter queue (D29).        |
+| `invalid_tenant`           | `error`   | The tenant document was invalid when the harness started. It is not served. |
+
+The last two are for the owner of the system, not for the client: the client cannot fix them.
+
 Rules for the reader:
 
 - **To show usage, add up `usage_history`.** It has only what was billed. The week starts on Monday, and the days are in the time zone of the tenant.

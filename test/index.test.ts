@@ -8,6 +8,7 @@ import { DEBOUNCE_MS, HarnessWorld, RETRY_POLICY, tenantOf } from "./support/har
 import { InMemoryTenantRepository } from "./support/in-memory-tenant-repository.ts";
 import { InMemoryUsageRepository } from "./support/in-memory-usage-repository.ts";
 import { everyWindow } from "./support/quota-limits.ts";
+import { RecordingErrorEvents } from "./support/recording-error-events.ts";
 import { RecordingReplySender } from "./support/recording-reply-sender.ts";
 
 const T = "tenant-a";
@@ -34,6 +35,7 @@ describe("entrypoint", () => {
       forcedCut: { maxBytes: 2_000_000, onCut: () => undefined },
       inference: new FakeInference(),
       sender: new RecordingReplySender(),
+      errors: new RecordingErrorEvents().reporter,
     });
     await controller.handle(new HarnessWorld([]).body(T, C, "m1"), () => Promise.resolve());
 

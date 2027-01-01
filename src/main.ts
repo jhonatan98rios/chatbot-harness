@@ -7,16 +7,19 @@ import { positiveIntegerEnv, requireEnv } from "./infra/env.ts";
 import { quotaEnv } from "./infra/quota-env.ts";
 import { bestEffort, createFileLogSink } from "./infra/file-log.ts";
 import { FakeWhatsappSender } from "./infra/fake-whatsapp-sender.ts";
+import { RejectionReporter } from "./infra/rejection-reporter.ts";
 import { ReplyLoop } from "./infra/reply-loop.ts";
 import { SqsPoller } from "./infra/sqs-poller.ts";
 import { stopOnSignals } from "./infra/stop-signal.ts";
 import { createHarness } from "./index.ts";
 import { MongoChatHistoryRepository } from "./repositories/mongo-chat-history-repository.ts";
+import { MongoErrorEventRepository } from "./repositories/mongo-error-event-repository.ts";
 import { MongoReplyScheduleRepository } from "./repositories/mongo-reply-schedule-repository.ts";
 import { LoggingMessageHandler } from "./infra/logging-message-handler.ts";
 import { TenantBoundHandler } from "./infra/tenant-bound-handler.ts";
 import { MongoTenantRepository } from "./repositories/mongo-tenant-repository.ts";
 import { MongoUsageRepository } from "./repositories/mongo-usage-repository.ts";
+import { ErrorReporter } from "./services/error-reporter.ts";
 import { parseTenant } from "./dtos/tenant.dto.ts";
 
 const MAX_OUTPUT_TOKENS = 1024;
@@ -63,10 +66,19 @@ const repository = new MongoChatHistoryRepository(mongo.db().collection("chats")
 await repository.ensureIndexes();
 const schedule = new MongoReplyScheduleRepository(mongo.db().collection("chats"));
 await schedule.ensureIndexes();
+const errorEvents = new MongoErrorEventRepository(mongo.db().collection("error_events"));
+await errorEvents.ensureIndexes();
+const errors = new ErrorReporter(errorEvents, (error, event) =>
+  log.write({ event: "error-event-not-recorded", ...event, message: messageOf(error) }),
+);
 const tenantRepository = new MongoTenantRepository(
   mongo.db().collection("tenants"),
   parseTenant,
-  (invalid) => log.write({ event: "invalid-tenant", ...invalid }),
+  async (invalid) => {
+    await log.write({ event: "invalid-tenant", ...invalid });
+    const { tenantId } = invalid;
+    if (typeof tenantId === "string") await errors.report({ tenantId, code: "invalid_tenant" });
+  },
 );
 const tenants = await tenantRepository.listActiveWithQueue();
 const queues = tenants.flatMap((tenant) =>
@@ -103,6 +115,7 @@ const harness = createHarness({
   quota,
   inference: new AnthropicInference(anthropic.messages, { model, maxTokens: MAX_OUTPUT_TOKENS }),
   sender: new FakeWhatsappSender(logFile),
+  errors,
   summarizer: new AnthropicSummarizer(anthropic.messages, { model, maxTokens: SUMMARY_MAX_TOKENS }),
   compactionThresholdBytes,
   forcedCut: {
@@ -132,9 +145,13 @@ await Promise.all(
     replyLoop.run(tenantId, stop.isRunning),
     new SqsPoller({
       client: queueClient,
-      controller: new TenantBoundHandler(
+      controller: new RejectionReporter(
         tenantId,
-        new LoggingMessageHandler(harness.controller, repository, log),
+        new TenantBoundHandler(
+          tenantId,
+          new LoggingMessageHandler(harness.controller, repository, log),
+        ),
+        errors,
       ),
       onError,
       pause: stop.sleep,

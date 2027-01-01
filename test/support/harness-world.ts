@@ -8,6 +8,7 @@ import { FakeSummarizer } from "./fake-summarizer.ts";
 import { InMemoryTenantRepository } from "./in-memory-tenant-repository.ts";
 import { InMemoryUsageRepository } from "./in-memory-usage-repository.ts";
 import { everyWindow } from "./quota-limits.ts";
+import { RecordingErrorEvents } from "./recording-error-events.ts";
 import { RecordingReplySender } from "./recording-reply-sender.ts";
 
 export const DEBOUNCE_MS = 10_000;
@@ -34,6 +35,7 @@ export class HarnessWorld {
   readonly sender = new RecordingReplySender();
   readonly summarizer = new FakeSummarizer();
   readonly failures: ReplyFailure[] = [];
+  readonly errors = new RecordingErrorEvents();
   now = 1_700_000_000_000;
 
   constructor(
@@ -54,6 +56,7 @@ export class HarnessWorld {
       forcedCut: { maxBytes: 2_000_000, onCut: () => undefined },
       inference: this.inference,
       sender: this.sender,
+      errors: this.errors.reporter,
       debounceMs: DEBOUNCE_MS,
       retryPolicy: RETRY_POLICY,
       onReplyFailure: (failure) => {

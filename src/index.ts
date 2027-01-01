@@ -11,6 +11,7 @@ import {
 } from "./services/due-chat-replier.ts";
 import { MessageIntakeService } from "./services/message-intake-service.ts";
 import { QuotaGuard, type QuotaPolicy } from "./services/quota-guard.ts";
+import type { ErrorReporter } from "./services/error-reporter.ts";
 import type { ReplySender } from "./services/reply-delivery.ts";
 import { ChatCompactor, type ForcedCut, type Summarizer } from "./services/chat-compactor.ts";
 
@@ -37,6 +38,8 @@ export interface HarnessPorts {
   readonly forcedCut: ForcedCut;
   readonly inference: Inference;
   readonly sender: ReplySender;
+  /** Errors shown in the admin panel (D76). */
+  readonly errors: ErrorReporter;
   /** Epoch milliseconds. Injected so tests do not depend on the real clock. */
   readonly now?: () => number;
 }
@@ -53,9 +56,9 @@ export interface Harness {
  * Does not start anything: the entrypoint (`src/main.ts`) starts the SQS pollers and reply loops.
  */
 export function createHarness(ports: HarnessPorts): Harness {
-  const { repository, tenants, schedule } = ports;
+  const { repository, tenants, schedule, errors } = ports;
   const now = ports.now ?? Date.now;
-  const quota = new QuotaGuard(ports.usage, ports.quota);
+  const quota = new QuotaGuard(ports.usage, ports.quota, errors);
   const intake = new MessageIntakeService({
     tenants,
     repository,
@@ -68,6 +71,7 @@ export function createHarness(ports: HarnessPorts): Harness {
     sender: ports.sender,
     now,
     quota,
+    errors,
     compactor: new ChatCompactor({
       repository,
       summarizer: ports.summarizer,
@@ -83,6 +87,7 @@ export function createHarness(ports: HarnessPorts): Harness {
     now,
     policy: ports.retryPolicy,
     onFailure: ports.onReplyFailure,
+    errors,
   });
   return { controller: new SqsMessageController(intake), replier };
 }
